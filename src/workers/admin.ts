@@ -1061,6 +1061,33 @@ export async function handleAdminAnalytics(request: Request, env: Env): Promise<
     aiGuide.note = `AI Guide usage unavailable (migration 0025 applied?): ${err instanceof Error ? err.message : String(err)}`;
   }
 
+  // Unique users (Dan, 12/03/26 #3). Only search_usage_daily knows WHO searched
+  // (search_log is anonymous by design), so this is signed-in accounts that ran
+  // at least one search in the window's days. Staff follow the page's toggle:
+  // the row's own marker (migration 0033) or a staff/admin invitation, which
+  // covers the rows written before the marker existed. Demo searches cannot be
+  // left out here — this table holds no query text, deliberately.
+  const users: Record<string, unknown> = { unique: 0, staffExcluded: 0 };
+  try {
+    const usageHasStaff = await env.DB.prepare('SELECT staff FROM search_usage_daily LIMIT 1').first()
+      .then(() => true, () => false);
+    const staffAccounts = `${usageHasStaff
+      ? 'SELECT email FROM search_usage_daily WHERE day >= ? AND day <= ? AND staff = 1 UNION '
+      : ''}SELECT LOWER(email) FROM invited_users WHERE role IN ('admin', 'staff')`;
+    const binds = usageHasStaff ? [window.from, window.to, window.from, window.to] : [window.from, window.to];
+    const row = await env.DB.prepare(`
+      SELECT COUNT(DISTINCT email) AS total,
+             COUNT(DISTINCT CASE WHEN email NOT IN (${staffAccounts}) THEN email END) AS nonStaff
+      FROM search_usage_daily WHERE day >= ? AND day <= ?
+    `).bind(...binds).first<{ total: number; nonStaff: number }>();
+    const total = row?.total || 0;
+    const nonStaff = row?.nonStaff ?? total;
+    users.unique = includeStaff ? total : nonStaff;
+    users.staffExcluded = includeStaff ? 0 : total - nonStaff;
+  } catch (err) {
+    users.note = `Unique users unavailable (migration 0028 applied?): ${err instanceof Error ? err.message : String(err)}`;
+  }
+
   // Refreshed by the daily cron, not per request — it costs a 70B call.
   const trendingTopics = await readTrendingTopics(env);
 
@@ -1075,7 +1102,7 @@ export async function handleAdminAnalytics(request: Request, env: Env): Promise<
       staffRecorded: logHasAudience,
       attemptsRecorded: logHasAttempt,
     },
-    searches, events, aiGuide, trendingTopics,
+    searches, users, events, aiGuide, trendingTopics,
   });
 }
 

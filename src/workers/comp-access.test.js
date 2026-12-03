@@ -508,7 +508,130 @@ describe('comp access through AuthIES (client 10/16/26 #6)', () => {
       });
       expect(body.authies).toEqual({ ok: true });
       expect(f.calls[0].url).toBe('https://auth.ies.org/api/comp-grants/revoke');
-      expect(f.calls[0].body).toEqual({ source_ref: 'lens-comp-7', email: 'student@example.edu', revoked_by: 'staff@ies.org' });
+      // No email: every address the grant was ever pushed to (an edit may have moved it).
+      expect(f.calls[0].body).toEqual({ source_ref: 'lens-comp-7', email: null, revoked_by: 'staff@ies.org' });
     } finally { f.restore(); }
+  });
+});
+
+// ─── Edit (Dan, 12/03/26 #1) ───────────────────────────────────────────────────
+
+describe('editing a grant (12/03/26 #1)', () => {
+  const ROW = {
+    ...GRANT_ROW, start_date: '2026-09-18', end_date: '2027-09-18', days: 365,
+    scope: 'documents', standard_ids: '["RP-8-25+E2"]', authies_error: null,
+    vitrium_applied_at: '2026-09-18 10:00:06', vitrium_applied_by: 'authies',
+  };
+  const withDocIds = (route) => (sql, b) => (/FROM standards/.test(sql)
+    ? CATALOG.map(r => ({ ...r, vitrium_doc_id: r.id === 'RP-8-25+E2' ? 'doc-guid-rp8' : null }))
+    : route(sql, b));
+  const authiesEnv = (row) => ({
+    ...makeEnv(withDocIds(makeRoute([row]))), COMP_GRANTS_API_SECRET: 's3cret', AUTH_IDP_BASE_URL: 'https://auth.ies.org',
+  });
+  function stubFetch() {
+    const calls = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url: String(url), body: JSON.parse(init.body) });
+      return new Response('{}', { status: 200 });
+    };
+    return { calls, restore: () => { globalThis.fetch = real; } };
+  }
+  const edit = (env, body) => call(handleAdminCompAccess, env, '/api/admin/comp-access/7', { method: 'PATCH', body });
+  const updateOf = (env) => env.DB.calls.find(c => /^UPDATE comp_access_grants SET (?!vitrium_applied_at = datetime|authies_error)/.test(c.sql));
+
+  it('a new end date recomputes the days and re-pushes the window to AuthIES', async () => {
+    const env = authiesEnv(ROW);
+    const f = stubFetch();
+    try {
+      const { status, body } = await edit(env, { end_date: '2028-01-31' });
+      expect(status).toBe(200);
+      expect(body.authies).toEqual({ ok: true });
+      const update = updateOf(env);
+      expect(update.sql).toMatch(/end_date = \?, days = \?/);
+      expect(update.bindings.slice(0, 2)).toEqual(['2028-01-31', 500]);
+      expect(f.calls).toHaveLength(1);
+      expect(f.calls[0].url).toBe('https://auth.ies.org/api/comp-grants');
+      expect(f.calls[0].body).toMatchObject({ email: 'student@example.edu', expires_at: '2028-01-31', source_ref: 'lens-comp-7' });
+    } finally { f.restore(); }
+  });
+
+  it('a new email revokes the old address in AuthIES and grants the new one', async () => {
+    const env = authiesEnv(ROW);
+    const f = stubFetch();
+    try {
+      const { status } = await edit(env, { email: ' New.Address@Example.edu ' });
+      expect(status).toBe(200);
+      expect(updateOf(env).bindings[0]).toBe('new.address@example.edu');
+      expect(f.calls.map(c => c.url)).toEqual([
+        'https://auth.ies.org/api/comp-grants/revoke',
+        'https://auth.ies.org/api/comp-grants',
+      ]);
+      expect(f.calls[0].body).toMatchObject({ source_ref: 'lens-comp-7', email: 'student@example.edu' });
+      expect(f.calls[1].body).toMatchObject({ source_ref: 'lens-comp-7', email: 'new.address@example.edu' });
+    } finally { f.restore(); }
+  });
+
+  it('with resend, the mail goes to the NEW address', async () => {
+    const env = authiesEnv(ROW);
+    const f = stubFetch();
+    try {
+      await edit(env, { email: 'new@example.edu', resend: true });
+      expect(env.sent).toHaveLength(1);
+      expect(env.sent[0].to).toBe('new@example.edu');
+    } finally { f.restore(); }
+  });
+
+  it('without AuthIES, an email change clears a manual "applied" stamp', async () => {
+    const env = makeEnv(makeRoute([{ ...ROW, vitrium_applied_by: 'staff@ies.org' }]));
+    await edit(env, { email: 'new@example.edu' });
+    const update = updateOf(env);
+    expect(update.sql).toMatch(/email = \?, vitrium_applied_at = \?, vitrium_applied_by = \?/);
+    expect(update.bindings.slice(0, 3)).toEqual(['new@example.edu', null, null]);
+  });
+
+  it('a note-only edit updates the row and the AuthIES note; a name-only edit touches only the row', async () => {
+    const env = authiesEnv(ROW);
+    const f = stubFetch();
+    try {
+      await edit(env, { notes: 'Symposium 12/3' });
+      expect(updateOf(env).bindings[0]).toBe('Symposium 12/3');
+      expect(f.calls[0].body.note).toBe('Symposium 12/3');
+
+      const env2 = authiesEnv(ROW);
+      f.calls.length = 0;
+      await edit(env2, { name: 'Another Name' });
+      expect(f.calls).toHaveLength(0);
+    } finally { f.restore(); }
+  });
+
+  it('an end date already past revokes the AuthIES grant instead of pushing an empty window', async () => {
+    const env = authiesEnv(ROW);
+    const f = stubFetch();
+    try {
+      await edit(env, { end_date: '2026-09-30' });
+      expect(f.calls).toHaveLength(1);
+      expect(f.calls[0].url).toBe('https://auth.ies.org/api/comp-grants/revoke');
+      expect(f.calls[0].body.email).toBeNull();
+    } finally { f.restore(); }
+  });
+
+  it('editing a revoked grant keeps it revoked in AuthIES', async () => {
+    const env = authiesEnv({ ...ROW, status: 'revoked' });
+    const f = stubFetch();
+    try {
+      await edit(env, { end_date: '2028-01-31', notes: 'x' });
+      expect(f.calls.some(c => c.url.endsWith('/api/comp-grants'))).toBe(false);
+    } finally { f.restore(); }
+  });
+
+  it('refuses a bad end date, a bad email, and an unchanged form', async () => {
+    const env = makeEnv(makeRoute([ROW]));
+    expect((await edit(env, { end_date: '2026-09-01' })).body.error).toMatch(/after start_date/);
+    expect((await edit(env, { end_date: '2030-02-30' })).status).toBe(400);
+    expect((await edit(env, { email: 'not-an-email' })).body.error).toMatch(/valid address/);
+    const same = await edit(env, { end_date: ROW.end_date, email: ROW.email, name: ROW.name, notes: ROW.notes });
+    expect(same.status).toBe(400);
+    expect(same.body.error).toMatch(/Nothing to update/);
   });
 });

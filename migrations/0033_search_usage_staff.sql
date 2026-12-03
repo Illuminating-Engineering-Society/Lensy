@@ -1,0 +1,15 @@
+-- Migration 0033 (Dan, Teams 2026-12-03 #3)
+--
+-- search_usage_daily.staff — 1 when the account searched that day as IES
+-- staff (the same class search_log.audience records: an administrator, an
+-- ies-staff role, a staff/admin invitation), NULL otherwise.
+--
+--   "Search analytics: Can you add a total 'Unique Users' stat for the
+--    specified date range, at the top of the page?"
+--
+-- Unique users can only come from this table — search_log carries no identity
+-- by design (0005, 0028). The analytics leave staff out by default, so the
+-- count must be able to as well. Rows written before this migration have no
+-- marker; for those, an invitation with role admin/staff identifies staff
+-- (invited_users), which covers most of them but not an IdP-only staff role.
+ALTER TABLE search_usage_daily ADD COLUMN staff INTEGER;

@@ -557,6 +557,14 @@ export function effectiveGrantStatus(
  *   { vitrium_applied: true | false, by? }  the manual Vitrium step happened
  *   { resend: true }                        email the recipient again
  *   { retry: true }                         hand the grant to AuthIES again
+ *   { end_date?, email?, name?, notes? }    edit the grant (12/03/26 #1) —
+ *                                           see parseGrantEdit; AuthIES follows
+ *
+ * "Undo applied" (vitrium_applied:false) is bookkeeping only: it clears the
+ * stamp on THIS row and calls nothing. It exists for a hand step that turned
+ * out not to have happened. Revoke ends the grant in AuthIES. Neither touches
+ * any other access the person holds (a subscription, a lease, another comp):
+ * AuthIES keys each grant on its own source_ref.
  *
  * Revoking and reinstating follow through to AuthIES (client 10/16/26 #6), so
  * the Lighting Library half ends or resumes with the row. Marking applied by
@@ -605,10 +613,27 @@ async function updateGrant(request: Request, env: Env, rawId: string): Promise<R
     values.push(applied ? nowUtc() : null, applied ? by : null);
   }
 
+  // ── Edit (Dan, 12/03/26 #1): end date, recipient email/name, admin note ─────
+  const edit = parseGrantEdit(patch, row);
+  if ('error' in edit) return json({ error: edit.error }, 400);
+  if (edit.email !== undefined && 'vitrium_applied' in patch) {
+    return json({ error: 'Change the email on its own, not together with vitrium_applied.' }, 400);
+  }
+  for (const [column, value] of Object.entries(edit.columns)) {
+    fields.push(`${column} = ?`);
+    values.push(value);
+  }
+  // A Vitrium step done BY HAND was done for the old address; it must be done
+  // again for the new one. (An AuthIES push below re-stamps it on success.)
+  if (edit.email !== undefined && !compGrantsConfigured(env)) {
+    fields.push('vitrium_applied_at = ?', 'vitrium_applied_by = ?');
+    values.push(null, null);
+  }
+
   const wantsResend = patch.resend === true;
   const wantsRetry = patch.retry === true;
   if (fields.length === 0 && !wantsResend && !wantsRetry) {
-    return json({ error: 'Nothing to update (send status, vitrium_applied, resend or retry)' }, 400);
+    return json({ error: 'Nothing to update (send status, vitrium_applied, end_date, email, name, notes, resend or retry)' }, 400);
   }
 
   if (fields.length > 0) {
@@ -622,41 +647,63 @@ async function updateGrant(request: Request, env: Env, rawId: string): Promise<R
   // shaping asks for it.
   let catalogPromise: Promise<Map<string, CatalogEntry>> | null = null;
   const catalog = () => (catalogPromise ??= loadStandardCatalog(env.DB).catch(() => new Map<string, CatalogEntry>()));
-  const grantRow = row;
+  const newStatus = 'status' in patch ? String(patch.status).trim().toLowerCase() : null;
+  // The row as it now stands: the stored values with this request's edits.
+  const current: CompGrantRow = {
+    ...row,
+    ...(edit.columns as Partial<CompGrantRow>),
+    ...(newStatus ? { status: newStatus } : {}),
+  };
   const grantDocuments = async (): Promise<CatalogEntry[]> => {
     const known = await catalog();
-    return parseIdList(grantRow.standard_ids)
+    return parseIdList(current.standard_ids)
       .map(sid => known.get(sid.toLowerCase()))
       .filter((d): d is CatalogEntry => Boolean(d));
   };
-  const scope: CompScope = row.scope === 'lens' ? 'lens' : 'documents';
-  const window: GrantWindow = { startDate: row.start_date, endDate: row.end_date, days: row.days };
+  const scope: CompScope = current.scope === 'lens' ? 'lens' : 'documents';
+  const window: GrantWindow = { startDate: current.start_date, endDate: current.end_date, days: current.days };
+  const statusNow = effectiveGrantStatus(current, todayUtc());
 
-  // ── AuthIES follows the row (client 10/16/26 #6) ────────────────────────────
-  const newStatus = 'status' in patch ? String(patch.status).trim().toLowerCase() : null;
+  // ── AuthIES follows the row (client 10/16/26 #6; edits 12/03/26 #1) ─────────
+  // AuthIES keys a grant on (source_ref, email) and upserts on a re-push, so:
+  //   new end date / note → push again (same address, window updated in place)
+  //   new email           → revoke the old address, push the new one
+  //   end date now past   → revoke (AuthIES refuses a window that is over)
   let authies: { ok: boolean; error?: string } | undefined;
+  const configured = compGrantsConfigured(env);
+  const fail = (error: string) => { authies = { ok: false, error }; };
   if (newStatus === 'revoked') {
-    if (compGrantsConfigured(env)) {
-      const out = await revokeCompGrant(env, request.url, id, row.email, by);
+    if (configured) {
+      // Every address this grant was ever pushed to, not only the current one.
+      const out = await revokeCompGrant(env, request.url, id, null, by);
       authies = out.ok ? { ok: true } : { ok: false, error: out.error };
       await stampAuthiesError(env, id, out.ok ? null : out.error);
     }
-  } else if ((newStatus === 'active' || wantsRetry)
-      && effectiveGrantStatus({ status: newStatus ?? row.status, end_date: row.end_date }, todayUtc()) === 'active') {
-    const landed = await pushGrants(env, request.url, [{ id, email: row.email }], scope, await grantDocuments(), window, row.created_by, row.notes);
-    authies = landed.has(id) ? { ok: true } : { ok: false, error: 'AuthIES did not take the grant — the row says why.' };
+  } else {
+    if (configured && edit.email !== undefined) {
+      const out = await revokeCompGrant(env, request.url, id, row.email, by);
+      if (!out.ok) {
+        fail(`The old address could not be removed from the Lighting Library: ${out.error}`);
+        await stampAuthiesError(env, id, out.error);
+      }
+    }
+    if ((newStatus === 'active' || wantsRetry || edit.touchesLibrary) && statusNow === 'active') {
+      const landed = await pushGrants(env, request.url, [{ id, email: current.email }], scope, await grantDocuments(),
+        window, current.created_by, current.notes);
+      if (!landed.has(id)) fail('AuthIES did not take the grant — the row says why.');
+      else if (!authies) authies = { ok: true };
+    } else if (configured && edit.touchesLibrary && statusNow === 'expired') {
+      const out = await revokeCompGrant(env, request.url, id, null, by);
+      if (!out.ok) fail(out.error);
+      else if (!authies) authies = { ok: true };
+    }
   }
 
   let resend: SendOutcome | undefined;
   if (wantsResend) {
-    const today = todayUtc();
     // A revoked grant must never be re-announced: "your access is ready" to
     // someone whose access was deliberately taken away is worse than silence.
     // The same refusal, for the same reason, as resendInvite.
-    const statusNow = effectiveGrantStatus(
-      { status: (('status' in patch) ? String(patch.status) : row.status), end_date: row.end_date },
-      today,
-    );
     if (statusNow === 'revoked') return json({ error: 'Cannot email a revoked grant. Reinstate it first.' }, 409);
     if (statusNow === 'expired') return json({ error: 'Cannot email an expired grant. Extend the end date first.' }, 409);
 
@@ -666,9 +713,10 @@ async function updateGrant(request: Request, env: Env, rawId: string): Promise<R
     }
     // Whether the Library half is live NOW (a retry above may just have
     // applied it) decides what the mail promises.
-    const appliedNow = authies?.ok === true || (!!row.vitrium_applied_at && newStatus !== 'active');
-    resend = await deliverGrant(env, { id, email: row.email, name: row.name }, scope, documents, window,
-      row.created_by, appliedNow);
+    const appliedNow = authies?.ok === true
+      || (!!row.vitrium_applied_at && newStatus !== 'active' && edit.email === undefined);
+    resend = await deliverGrant(env, { id, email: current.email, name: current.name }, scope, documents, window,
+      current.created_by, appliedNow);
     if (!resend.sent) return json({ error: resend.error }, 502);
   }
 
@@ -792,6 +840,64 @@ export function resolveWindow(
     return { error: `days must be a whole number between 1 and ${MAX_DAYS}` };
   }
   return { startDate, endDate: addDays(startDate, days), days };
+}
+
+/**
+ * The editable fields of an existing grant (Dan, 12/03/26 #1: "changing the
+ * end date and changing a user's email address and editing the admin note").
+ * Only fields that are present AND differ from the stored row are returned.
+ * The start date and the documents stay as granted: changing those is a
+ * different grant, and the recipient was told both.
+ *
+ *   end_date  → `days` is recomputed from the stored start, like the create form
+ *   email     → normalized; must be a real address
+ *   name      → '' clears it
+ *   notes     → '' clears it
+ */
+export function parseGrantEdit(
+  patch: Record<string, unknown>,
+  row: { start_date: string; end_date: string; email: string; name: string | null; notes: string | null },
+): { columns: Record<string, string | number | null>; email?: string; touchesLibrary: boolean } | { error: string } {
+  const columns: Record<string, string | number | null> = {};
+  let email: string | undefined;
+  let touchesLibrary = false;
+
+  if ('end_date' in patch) {
+    const end = typeof patch.end_date === 'string' ? patch.end_date.trim() : '';
+    if (!end) return { error: 'end_date must be YYYY-MM-DD' };
+    if (end !== row.end_date) {
+      const window = resolveWindow({ start_date: row.start_date, end_date: end });
+      if ('error' in window) return { error: window.error };
+      columns.end_date = window.endDate;
+      columns.days = window.days;
+      touchesLibrary = true;
+    }
+  }
+
+  if ('email' in patch) {
+    const next = normalizeEmail(patch.email);
+    if (!next) return { error: 'email must be a valid address' };
+    if (next !== row.email) {
+      columns.email = next;
+      email = next;
+      touchesLibrary = true;
+    }
+  }
+
+  if ('name' in patch) {
+    const next = patch.name == null ? null : typeof patch.name === 'string' ? cleanText(patch.name, 200) : undefined;
+    if (next === undefined) return { error: 'name must be text' };
+    if (next !== row.name) columns.name = next;
+  }
+
+  if ('notes' in patch) {
+    const next = patch.notes == null ? null : typeof patch.notes === 'string' ? cleanText(patch.notes, 1000) : undefined;
+    if (next === undefined) return { error: 'notes must be text' };
+    // The note travels to AuthIES with the grant, so it is re-pushed too.
+    if (next !== row.notes) { columns.notes = next; touchesLibrary = true; }
+  }
+
+  return { columns, ...(email !== undefined ? { email } : {}), touchesLibrary };
 }
 
 interface ParsedRecipient { email: unknown; name: string | null }

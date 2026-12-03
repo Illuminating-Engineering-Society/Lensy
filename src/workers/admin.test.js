@@ -101,6 +101,9 @@ function analyticsRoute(sql) {
   if (/GROUP BY standard_id/.test(sql)) {
     return [{ standardId: 'RP-6-22', n: 5 }];
   }
+  // Unique users (12/03/26 #3): 9 accounts searched, 7 of them not staff.
+  if (/^SELECT staff FROM search_usage_daily LIMIT 1$/.test(sql)) return { staff: null };
+  if (/COUNT\(DISTINCT email\) AS total/.test(sql)) return { total: 9, nonStaff: 7 };
   throw new Error(`unrouted SQL: ${sql}`);
 }
 
@@ -168,6 +171,29 @@ describe('GET /api/admin/analytics', () => {
     // The click log is cut to the same days.
     const events = env.DB.calls.find(c => /GROUP BY event/.test(c.sql));
     expect(events.bindings).toEqual(['2026-11-04 00:00:00', '2026-11-07 00:00:00']);
+  });
+
+  // Dan, 12/03/26 #3: unique users for the window, staff following the toggle.
+  it('counts unique users over the window days, leaving staff out unless asked', async () => {
+    const env = makeEnv(analyticsRoute);
+    const { body } = await call(handleAdminAnalytics, env, '/api/admin/analytics?from=2026-11-04&to=2026-11-06');
+    expect(body.users).toEqual({ unique: 7, staffExcluded: 2 });
+    const q = env.DB.calls.find(c => /COUNT\(DISTINCT email\)/.test(c.sql));
+    expect(q.sql).toMatch(/staff = 1 UNION SELECT LOWER\(email\) FROM invited_users WHERE role IN \('admin', 'staff'\)/);
+    expect(q.bindings).toEqual(['2026-11-04', '2026-11-06', '2026-11-04', '2026-11-06']);
+
+    const withStaff = await call(handleAdminAnalytics, makeEnv(analyticsRoute), '/api/admin/analytics?staff=1');
+    expect(withStaff.body.users).toEqual({ unique: 9, staffExcluded: 0 });
+
+    // Before migration 0033: invitations alone identify staff.
+    const old = makeEnv(sql => {
+      if (/^SELECT staff FROM search_usage_daily/.test(sql)) throw new Error('no such column: staff');
+      return analyticsRoute(sql);
+    });
+    await call(handleAdminAnalytics, old, '/api/admin/analytics?from=2026-11-04&to=2026-11-06');
+    const oldQ = old.DB.calls.find(c => /COUNT\(DISTINCT email\)/.test(c.sql));
+    expect(oldQ.sql).not.toMatch(/staff = 1/);
+    expect(oldQ.bindings).toEqual(['2026-11-04', '2026-11-06']);
   });
 
   it('refuses a range that is not one', async () => {

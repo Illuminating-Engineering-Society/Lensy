@@ -2162,6 +2162,33 @@ No migration. No search-cache bump.
   The Subscribe link opens on mousedown — the input's blur closes the box
   before a click would land.
 
+### The 12/03/26 Teams notes: comp Edit, Unique users (2026-12-03)
+
+Migration **0033** (`search_usage_daily.staff`). No search-cache bump.
+Order: migrate → deploy (both changes fail soft without the migration).
+
+- **#1 Comps are editable** (Admin → Comp access → Edit): end date, email, name,
+  admin note. `parseGrantEdit` (comp-access.ts) keeps only what changed; start
+  date and documents stay as granted (a different grant — revoke + recreate).
+  AuthIES follows: a new end date or note re-pushes (upsert on source_ref +
+  email); a new email revokes the OLD address then pushes the new one; an end
+  date already past revokes (AuthIES refuses a window that is over); a revoked
+  row is never re-pushed. Without `COMP_GRANTS_API_SECRET` an email change
+  clears a manual "applied" stamp. Revoke now names no email, so it ends the
+  grant at every address it was ever pushed to.
+- **#2 "Undo applied" vs "Revoke":** Undo applied only clears the stamp on the
+  Lens row (no call anywhere) — it is now hidden for rows AuthIES applied,
+  where it would have labelled a live grant "pending". Revoke ends that one
+  grant in Lens and AuthIES. Neither touches a subscription, a lease or another
+  comp: the Vitrium webhook admits by role first and reads comps only when the
+  role does not admit, and each grant has its own source_ref.
+- **#3 "Unique users"** card after Searches: `COUNT(DISTINCT email)` over
+  `search_usage_daily` for the window's days (search_log has no identity, by
+  design). Staff follow the page toggle — the row's `staff` marker
+  (recordSearchUsage, from 0033 on) or a staff/admin invitation for older rows
+  (an IdP-only staff role before 0033 is counted as a user). Demo searches
+  cannot be left out (no query text in that table).
+
 ### A comp may run as long as a lease: 1096 days (Dan, Teams 11/20/26)
 
 "For the 12/3 Symposium we need to provide 3-year 'lease' comp access to a

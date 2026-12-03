@@ -328,7 +328,7 @@
 
       <div id="an-note" class="hidden text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-4"></div>
 
-      <div id="an-cards" class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3 mb-6">
+      <div id="an-cards" class="grid grid-cols-2 md:grid-cols-3 gap-3 mb-6">
         <p class="col-span-full text-sm text-gray-400">Loading…</p>
       </div>
 
@@ -969,6 +969,55 @@
         <div class="flex justify-end gap-2 pt-1">
           <button type="button" onclick="closeInvite()" class="px-4 py-2 text-sm rounded-lg border border-gray-300 hover:bg-gray-50 transition">Cancel</button>
           <button type="submit" id="invite-submit" class="px-4 py-2 text-sm rounded-lg bg-brand-primary hover:bg-brand-primary-dark text-white font-medium transition">Add to access list</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ── Edit modal (Comp access tab, 12/03/26 #1) ───────────────────────── -->
+  <div id="ca-edit-modal" class="hidden fixed inset-0 z-50 flex items-start justify-center bg-black/40 modal-backdrop overflow-y-auto p-4">
+    <div class="bg-white rounded-xl shadow-xl w-full max-w-md my-10 fade-in">
+      <div class="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+        <h2 class="font-display text-lg font-bold">Edit comp grant</h2>
+        <button onclick="closeCompEdit()" class="text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
+      </div>
+      <form onsubmit="return submitCompEdit(event)" class="px-6 py-5 space-y-4">
+        <input type="hidden" id="ca-edit-id" />
+        <p id="ca-edit-what" class="text-xs text-gray-500"></p>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-medium text-gray-600 mb-1">Email</label>
+            <input id="ca-edit-email" type="email" required class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-gray-600 mb-1">Name</label>
+            <input id="ca-edit-name" type="text" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-medium text-gray-600 mb-1">Start date</label>
+            <input id="ca-edit-start" type="date" disabled class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-gray-50 text-gray-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-gray-600 mb-1">End date</label>
+            <input id="ca-edit-end" type="date" required oninput="onCompEditEnd()" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg" />
+            <p id="ca-edit-days" class="mt-1 text-xs text-gray-400"></p>
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-gray-600 mb-1">Admin note</label>
+          <input id="ca-edit-notes" type="text" maxlength="1000" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg" />
+        </div>
+        <label class="flex items-start gap-2 text-sm text-gray-700">
+          <input id="ca-edit-resend" type="checkbox" class="mt-0.5 accent-brand-primary" />
+          <span>Email the recipient the updated grant <span id="ca-edit-resend-hint" class="text-xs text-gray-400"></span></span>
+        </label>
+        <p class="text-xs text-gray-400">Saving updates the Lighting Library access too: a new end date or note is re-sent to IES Auth, and a new email moves the access from the old address to the new one. The documents and start date stay as granted — to change those, revoke this grant and create a new one.</p>
+        <div id="ca-edit-result" class="hidden text-sm rounded-lg px-3 py-2"></div>
+        <div class="flex justify-end gap-2 pt-1">
+          <button type="button" onclick="closeCompEdit()" class="px-4 py-2 text-sm rounded-lg border border-gray-300 hover:bg-gray-50 transition">Cancel</button>
+          <button type="submit" id="ca-edit-save" class="px-4 py-2 text-sm rounded-lg bg-brand-primary hover:bg-brand-primary-dark text-white font-medium transition">Save changes</button>
         </div>
       </form>
     </div>
@@ -1770,12 +1819,17 @@
       document.getElementById('an-topics-range').classList.toggle('hidden', !w.custom);
 
       const g = data.aiGuide || {};
-      const notes = [s.note, e.note, g.note].filter(Boolean);
+      const u = data.users || {};
+      const notes = [s.note, e.note, g.note, u.note].filter(Boolean);
       noteEl.classList.toggle('hidden', notes.length === 0);
       noteEl.textContent = notes.join(' · ');
 
       document.getElementById('an-cards').innerHTML = [
         statCard('Searches', fmt(s.total)),
+        // Signed-in accounts that searched in the window (12/03/26 #3).
+        statCard('Unique users', fmt(u.unique), {
+          sub: u.note ? 'not available' : (u.staffExcluded ? `${fmt(u.staffExcluded)} staff left out` : 'accounts that searched'),
+        }),
         statCard('Served from cache', pct(s.cached, s.total), { sub: `${fmt(s.cached)} responses` }),
         statCard('Low-confidence', pct(s.noStrongMatch, s.total), { sub: `${fmt(s.noStrongMatch)} searches`, tone: s.total && s.noStrongMatch / s.total > 0.3 ? 'warn' : undefined }),
         statCard('Zero results', fmt(s.zeroResults), { tone: s.zeroResults > 0 ? 'warn' : undefined }),
@@ -2324,8 +2378,12 @@
             : '<span class="text-xs text-gray-400">not sent</span>';
         const revoked = g.effective_status === 'revoked';
         const actions = [
+          `<button onclick="openCompEdit(${g.id})" class="text-brand-secondary hover:underline">Edit</button>`,
+          // "Undo applied" only un-records a HAND step; for a grant AuthIES
+          // applied it would hide a live grant behind a "pending" label.
           g.vitrium_applied_at
-            ? `<button onclick="compAction(${g.id}, {vitrium_applied:false})" class="text-gray-400 hover:text-gray-700 hover:underline">Undo applied</button>`
+            ? (g.vitrium_applied_by === 'authies' ? ''
+              : `<button onclick="compAction(${g.id}, {vitrium_applied:false})" class="text-gray-400 hover:text-gray-700 hover:underline" title="Clears the 'applied' mark on this row only — it does not remove any access">Undo applied</button>`)
             : `<button onclick="compAction(${g.id}, {retry:true})" class="text-brand-secondary hover:underline">Retry</button>
                <button onclick="compAction(${g.id}, {vitrium_applied:true})" class="text-green-700 hover:underline">Mark applied</button>`,
           revoked
@@ -2364,6 +2422,91 @@
       else if (data.authies && !data.authies.ok) alert(`Saved, but the Lighting Library half did not go through: ${data.authies.error}`);
       else if (patch.resend) alert('Notification re-sent.');
       await loadCompGrants();
+    }
+
+    // ── Edit a grant (Dan, 12/03/26 #1) ───────────────────────────────────
+    // End date, recipient email/name, admin note. The Worker decides what
+    // AuthIES needs (re-push, move to the new address, or revoke).
+    function openCompEdit(id) {
+      const g = compGrants.find(x => x.id === id);
+      if (!g) return;
+      document.getElementById('ca-edit-id').value = id;
+      document.getElementById('ca-edit-what').textContent = g.scope === 'lens'
+        ? 'Full IES Lens + Lighting Library'
+        : g.documents.map(d => d.id).join(', ');
+      document.getElementById('ca-edit-email').value = g.email || '';
+      document.getElementById('ca-edit-name').value = g.name || '';
+      document.getElementById('ca-edit-start').value = g.start_date || '';
+      document.getElementById('ca-edit-end').value = g.end_date || '';
+      document.getElementById('ca-edit-end').min = g.start_date || '';
+      document.getElementById('ca-edit-notes').value = g.notes || '';
+      const revoked = g.effective_status === 'revoked';
+      const resend = document.getElementById('ca-edit-resend');
+      resend.checked = false;
+      resend.disabled = revoked;
+      document.getElementById('ca-edit-resend-hint').textContent = revoked ? '(not for a revoked grant)' : '';
+      document.getElementById('ca-edit-result').classList.add('hidden');
+      onCompEditEnd();
+      document.getElementById('ca-edit-modal').classList.remove('hidden');
+    }
+    function closeCompEdit() { document.getElementById('ca-edit-modal').classList.add('hidden'); }
+
+    function onCompEditEnd() {
+      const start = document.getElementById('ca-edit-start').value;
+      const end = document.getElementById('ca-edit-end').value;
+      const out = document.getElementById('ca-edit-days');
+      if (!start || !end) { out.textContent = ''; return; }
+      const days = Math.round((Date.parse(end + 'T00:00:00Z') - Date.parse(start + 'T00:00:00Z')) / 86400000);
+      out.textContent = days > 0 ? `${fmt(days)} days` : 'must be after the start date';
+    }
+
+    // A changed email defaults the resend box on: the new address has never
+    // been told about the grant.
+    document.addEventListener('input', ev => {
+      if (ev.target && ev.target.id === 'ca-edit-email') {
+        const g = compGrants.find(x => x.id === Number(document.getElementById('ca-edit-id').value));
+        const resend = document.getElementById('ca-edit-resend');
+        if (g && !resend.disabled) resend.checked = ev.target.value.trim().toLowerCase() !== g.email;
+      }
+    });
+
+    async function submitCompEdit(ev) {
+      ev.preventDefault();
+      const id = Number(document.getElementById('ca-edit-id').value);
+      const g = compGrants.find(x => x.id === id);
+      if (!g) return false;
+      // Only what changed — the Worker refuses an empty edit.
+      const patch = {};
+      const email = document.getElementById('ca-edit-email').value.trim().toLowerCase();
+      const name = document.getElementById('ca-edit-name').value.trim();
+      const end = document.getElementById('ca-edit-end').value;
+      const notes = document.getElementById('ca-edit-notes').value.trim();
+      if (email !== g.email) patch.email = email;
+      if (name !== (g.name || '')) patch.name = name;
+      if (end !== g.end_date) patch.end_date = end;
+      if (notes !== (g.notes || '')) patch.notes = notes;
+      if (document.getElementById('ca-edit-resend').checked) patch.resend = true;
+      const box = document.getElementById('ca-edit-result');
+      if (Object.keys(patch).length === 0) { closeCompEdit(); return false; }
+      if (patch.email && !confirm(`Move this grant from ${g.email} to ${email}? The old address loses the access.`)) return false;
+
+      const save = document.getElementById('ca-edit-save');
+      save.disabled = true;
+      try {
+        const { status, data } = await api(`/api/admin/comp-access/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+        if (status >= 400) {
+          box.textContent = data.error || 'Update failed';
+          box.className = 'text-sm rounded-lg px-3 py-2 bg-red-50 text-red-700';
+          box.classList.remove('hidden');
+          return false;
+        }
+        closeCompEdit();
+        if (data.authies && !data.authies.ok) alert(`Saved, but the Lighting Library half did not go through: ${data.authies.error}`);
+        await loadCompGrants();
+      } finally {
+        save.disabled = false;
+      }
+      return false;
     }
 
     // ── Purchases (SureCart, 2026-10-26) ──────────────────────────────────

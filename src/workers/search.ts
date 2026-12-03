@@ -379,7 +379,7 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
   // Per-account daily count, no search content (Dan, 2026-11-02 —
   // lib/search-usage.ts). Same counting point as the cap below.
   if (grant.user) {
-    const usageWrite = recordSearchUsage(env, grant.user, tier);
+    const usageWrite = recordSearchUsage(env, grant.user, tier, undefined, grant.staff);
     if (ctx?.waitUntil) ctx.waitUntil(usageWrite); else await usageWrite;
   }
 

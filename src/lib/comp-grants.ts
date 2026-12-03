@@ -80,8 +80,12 @@ export function pushCompGrant(env: Env, requestUrl: string, grant: CompGrantPush
   });
 }
 
+/**
+ * `email` null revokes the grant at EVERY address it was pushed to — after a
+ * staff edit changed the recipient, AuthIES holds a row per address.
+ */
 export function revokeCompGrant(
-  env: Env, requestUrl: string, rowId: number, email: string, revokedBy: string | null,
+  env: Env, requestUrl: string, rowId: number, email: string | null, revokedBy: string | null,
 ): Promise<PushOutcome> {
   return callAuthies(env, requestUrl, '/api/comp-grants/revoke', {
     source_ref: compSourceRef(rowId), email, revoked_by: revokedBy,
