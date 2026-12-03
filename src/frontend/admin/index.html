@@ -344,6 +344,21 @@
         <div id="an-chart-labels" class="flex justify-between text-xs text-gray-400 mt-1"></div>
       </div>
 
+      <!-- Unique and first-time users per day (Dan, 12/03/26 follow-up). A bar is
+           the accounts that searched that day; its lower part, those searching
+           for the first time ever. From search_usage_daily, which began
+           2026-11-02 — before that nobody is counted, so the first days read
+           every returning reader as first-time. Staff follow the toggle above. -->
+      <div class="bg-white rounded-xl shadow p-4 mb-6">
+        <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-3">
+          <h3 class="font-display font-bold">Unique users per day</h3>
+          <div id="an-users-legend" class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-gray-600"></div>
+        </div>
+        <div id="an-users-chart" class="flex items-end gap-px h-32"></div>
+        <div id="an-users-labels" class="flex justify-between text-xs text-gray-400 mt-1"></div>
+        <p id="an-users-since" class="hidden text-xs text-gray-400 mt-2"></p>
+      </div>
+
       <!-- AI-grouped trending topics (client 10/27/26 (D); themes instead of
            building types since 11/19/26 #8). The model only names the themes
            and groups the queries; the counts are search_log's. Refreshed daily
@@ -1846,6 +1861,7 @@
       ].join('');
 
       renderChart(s.perDay || [], w);
+      renderUsersChart(u, w);
       renderTopics(data.trendingTopics);
 
       const retries = ((s.retries || {}).topRephrased || []).map(q => `
@@ -1998,6 +2014,59 @@
             ${esc(s.label)} <span class="font-semibold text-gray-900">${fmt(totals[s.key])}</span></span>`).join('');
       document.getElementById('an-chart-labels').innerHTML =
         `<span>${esc(bars[0].day)}</span><span>${esc(bars[bars.length - 1].day)}</span>`;
+    }
+
+    // Same window and bar style as Searches per day. A bar's height is the
+    // accounts that searched that day; its lower segment is those whose first
+    // search ever fell on that day, the rest are returning.
+    const USERS_SERIES = [
+      { key: 'firstTime', label: 'First-time users', color: '#FFAA00' },
+      { key: 'returning', label: 'Returning users',  color: '#3A5068' },
+    ];
+
+    function renderUsersChart(u, win) {
+      const byDay = Object.fromEntries((u.perDay || []).map(d => [d.day, d]));
+      const end = new Date(`${(win && win.to) || new Date().toISOString().slice(0, 10)}T00:00:00Z`);
+      const start = win && win.from ? new Date(`${win.from}T00:00:00Z`) : end;
+      const days = Math.min(366, Math.max(1, Math.round((end - start) / 86400e3) + 1));
+      const bars = [];
+      for (let i = days - 1; i >= 0; i--) {
+        const d = new Date(end.getTime() - i * 86400e3).toISOString().slice(0, 10);
+        const row = byDay[d] || {};
+        const n = Number(row.users) || 0;
+        const firstTime = Math.min(n, Number(row.firstTime) || 0);
+        bars.push({ day: d, n, firstTime, returning: n - firstTime });
+      }
+      const max = Math.max(1, ...bars.map(b => b.n));
+      document.getElementById('an-users-chart').innerHTML = bars.map(b => {
+        const title = `${b.day}: ${fmt(b.n)} user${b.n === 1 ? '' : 's'}`
+          + (b.n ? ` — ${fmt(b.firstTime)} first-time, ${fmt(b.returning)} returning` : '');
+        if (!b.n) return `<div class="flex-1 min-w-[2px] rounded-t bg-gray-100" style="height:2%" title="${esc(title)}"></div>`;
+        const segments = USERS_SERIES.filter(s => b[s.key] > 0).reverse().map(s =>
+          `<div style="flex:${b[s.key]} 1 0;background:${s.color}"></div>`).join('');
+        return `<div class="flex-1 min-w-[2px] rounded-t overflow-hidden flex flex-col hover:opacity-80 transition"
+                     style="height:${Math.max(4, Math.round((b.n / max) * 100))}%" title="${esc(title)}">${segments}</div>`;
+      }).join('');
+      // Window totals: unique counts an account once however many days it
+      // searched, so it is the card's number, not the sum of the bars.
+      const legend = [
+        `<span>Unique users <span class="font-semibold text-gray-900">${fmt(u.unique || 0)}</span></span>`,
+        ...USERS_SERIES.slice(0, 1).map(s => `<span class="inline-flex items-center gap-1.5">
+            <span class="inline-block w-2.5 h-2.5 rounded-sm" style="background:${s.color}"></span>
+            ${esc(s.label)} <span class="font-semibold text-gray-900">${fmt(u.firstTime || 0)}</span></span>`),
+        `<span class="inline-flex items-center gap-1.5">
+            <span class="inline-block w-2.5 h-2.5 rounded-sm" style="background:${USERS_SERIES[1].color}"></span>
+            ${esc(USERS_SERIES[1].label)}</span>`,
+      ];
+      document.getElementById('an-users-legend').innerHTML = legend.join('');
+      document.getElementById('an-users-labels').innerHTML =
+        `<span>${esc(bars[0].day)}</span><span>${esc(bars[bars.length - 1].day)}</span>`;
+      const sinceEl = document.getElementById('an-users-since');
+      const showSince = u.since && win && win.from && win.from <= u.since;
+      sinceEl.classList.toggle('hidden', !showSince);
+      sinceEl.textContent = showSince
+        ? `Per-account counts began ${u.since}; on the first days, every returning reader counts as first-time.`
+        : '';
     }
 
     // ── Device resets ─────────────────────────────────────────────────────

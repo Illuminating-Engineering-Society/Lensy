@@ -68,6 +68,13 @@ describe('gate', () => {
 // ─── Analytics ─────────────────────────────────────────────────────────────────
 
 function analyticsRoute(sql) {
+  // Unique / first-time users per day (12/03/26 follow-up) — before the
+  // search_log "GROUP BY day" route, which would otherwise answer them.
+  if (/AS users\s+FROM search_usage_daily/.test(sql)) {
+    return [{ day: '2026-11-04', users: 5 }, { day: '2026-11-05', users: 3 }];
+  }
+  if (/AS firstTime/.test(sql)) return [{ day: '2026-11-04', firstTime: 2 }];
+  if (/MIN\(day\) AS since/.test(sql)) return { since: '2026-11-02' };
   // Column probes (lib/analytics-scope.ts hasColumn): this database is current.
   if (/^SELECT (?:audience|attempt) FROM search_(?:log|events) LIMIT 1$/.test(sql)) return { audience: null };
   // The "N left out" counts: 14 in the window, 12 without staff, 10 without demos too.
@@ -177,13 +184,13 @@ describe('GET /api/admin/analytics', () => {
   it('counts unique users over the window days, leaving staff out unless asked', async () => {
     const env = makeEnv(analyticsRoute);
     const { body } = await call(handleAdminAnalytics, env, '/api/admin/analytics?from=2026-11-04&to=2026-11-06');
-    expect(body.users).toEqual({ unique: 7, staffExcluded: 2 });
+    expect(body.users).toMatchObject({ unique: 7, staffExcluded: 2 });
     const q = env.DB.calls.find(c => /COUNT\(DISTINCT email\)/.test(c.sql));
     expect(q.sql).toMatch(/staff = 1 UNION SELECT LOWER\(email\) FROM invited_users WHERE role IN \('admin', 'staff'\)/);
     expect(q.bindings).toEqual(['2026-11-04', '2026-11-06', '2026-11-04', '2026-11-06']);
 
     const withStaff = await call(handleAdminAnalytics, makeEnv(analyticsRoute), '/api/admin/analytics?staff=1');
-    expect(withStaff.body.users).toEqual({ unique: 9, staffExcluded: 0 });
+    expect(withStaff.body.users).toMatchObject({ unique: 9, staffExcluded: 0 });
 
     // Before migration 0033: invitations alone identify staff.
     const old = makeEnv(sql => {
@@ -194,6 +201,29 @@ describe('GET /api/admin/analytics', () => {
     const oldQ = old.DB.calls.find(c => /COUNT\(DISTINCT email\)/.test(c.sql));
     expect(oldQ.sql).not.toMatch(/staff = 1/);
     expect(oldQ.bindings).toEqual(['2026-11-04', '2026-11-06']);
+  });
+
+  // Dan, 12/03/26 follow-up: unique and first-time users per day.
+  it('reports unique and first-time users per day, staff following the toggle', async () => {
+    const env = makeEnv(analyticsRoute);
+    const { body } = await call(handleAdminAnalytics, env, '/api/admin/analytics?from=2026-11-04&to=2026-11-06');
+    expect(body.users.perDay).toEqual([
+      { day: '2026-11-04', users: 5, firstTime: 2 },
+      { day: '2026-11-05', users: 3, firstTime: 0 },
+    ]);
+    expect(body.users.firstTime).toBe(2);
+    expect(body.users.since).toBe('2026-11-02');
+    // First-time = the account's earliest day in the WHOLE table, not the window's.
+    const firsts = env.DB.calls.find(c => /AS firstTime/.test(c.sql));
+    expect(firsts.sql).toMatch(/SELECT email, MIN\(day\) AS first_day FROM search_usage_daily GROUP BY email\)/);
+    expect(firsts.sql).toMatch(/email NOT IN/);
+    expect(firsts.bindings).toEqual(['2026-11-04', '2026-11-06', '2026-11-04', '2026-11-06']);
+
+    const withStaff = makeEnv(analyticsRoute);
+    await call(handleAdminAnalytics, withStaff, '/api/admin/analytics?from=2026-11-04&to=2026-11-06&staff=1');
+    const daily = withStaff.DB.calls.find(c => /AS users\s+FROM search_usage_daily/.test(c.sql));
+    expect(daily.sql).not.toMatch(/NOT IN/);
+    expect(daily.bindings).toEqual(['2026-11-04', '2026-11-06']);
   });
 
   it('refuses a range that is not one', async () => {

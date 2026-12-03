@@ -2188,6 +2188,13 @@ Order: migrate → deploy (both changes fail soft without the migration).
   (recordSearchUsage, from 0033 on) or a staff/admin invitation for older rows
   (an IdP-only staff role before 0033 is counted as a user). Demo searches
   cannot be left out (no query text in that table).
+- **"Unique users per day" chart** (Dan's follow-up, same day), below Searches
+  per day, same bar style: height = accounts that searched that day, lower
+  segment = **first-time** users (the account's earliest `search_usage_daily`
+  row in the WHOLE table, not the window), rest = returning. `users.perDay`,
+  `users.firstTime`, `users.since` in the analytics payload. Counting began
+  2026-11-02 (migration 0028), so the first days read every returning reader as
+  first-time; the chart says so when the window reaches that date. No migration.
 
 ### A comp may run as long as a lease: 1096 days (Dan, Teams 11/20/26)
 

@@ -1074,7 +1074,8 @@ export async function handleAdminAnalytics(request: Request, env: Env): Promise<
     const staffAccounts = `${usageHasStaff
       ? 'SELECT email FROM search_usage_daily WHERE day >= ? AND day <= ? AND staff = 1 UNION '
       : ''}SELECT LOWER(email) FROM invited_users WHERE role IN ('admin', 'staff')`;
-    const binds = usageHasStaff ? [window.from, window.to, window.from, window.to] : [window.from, window.to];
+    const staffBinds = usageHasStaff ? [window.from, window.to] : [];
+    const binds = [...staffBinds, window.from, window.to];
     const row = await env.DB.prepare(`
       SELECT COUNT(DISTINCT email) AS total,
              COUNT(DISTINCT CASE WHEN email NOT IN (${staffAccounts}) THEN email END) AS nonStaff
@@ -1084,6 +1085,34 @@ export async function handleAdminAnalytics(request: Request, env: Env): Promise<
     const nonStaff = row?.nonStaff ?? total;
     users.unique = includeStaff ? total : nonStaff;
     users.staffExcluded = includeStaff ? 0 : total - nonStaff;
+
+    // Per day (Dan, 12/03/26 follow-up): accounts that searched that day, and
+    // of those, how many searched for the FIRST time ever — the account's
+    // earliest row in the whole table, not in the window. Counting began with
+    // migration 0028 (`since`), so on the first days every returning reader
+    // reads as first-time; the page says so.
+    const staffFilter = includeStaff ? '' : ` AND email NOT IN (${staffAccounts})`;
+    const filterBinds = includeStaff ? [] : staffBinds;
+    const [daily, firsts, since] = await Promise.all([
+      env.DB.prepare(`
+        SELECT day, COUNT(DISTINCT email) AS users
+        FROM search_usage_daily WHERE day >= ? AND day <= ?${staffFilter}
+        GROUP BY day ORDER BY day
+      `).bind(window.from, window.to, ...filterBinds).all<{ day: string; users: number }>(),
+      env.DB.prepare(`
+        SELECT first_day AS day, COUNT(*) AS firstTime
+        FROM (SELECT email, MIN(day) AS first_day FROM search_usage_daily GROUP BY email)
+        WHERE first_day >= ? AND first_day <= ?${staffFilter}
+        GROUP BY first_day
+      `).bind(window.from, window.to, ...filterBinds).all<{ day: string; firstTime: number }>(),
+      env.DB.prepare('SELECT MIN(day) AS since FROM search_usage_daily').first<{ since: string | null }>(),
+    ]);
+    const firstByDay = new Map((firsts.results || []).map(r => [r.day, Number(r.firstTime) || 0]));
+    users.perDay = (daily.results || []).map(r => ({
+      day: r.day, users: Number(r.users) || 0, firstTime: firstByDay.get(r.day) || 0,
+    }));
+    users.firstTime = [...firstByDay.values()].reduce((a, b) => a + b, 0);
+    users.since = since?.since || null;
   } catch (err) {
     users.note = `Unique users unavailable (migration 0028 applied?): ${err instanceof Error ? err.message : String(err)}`;
   }
