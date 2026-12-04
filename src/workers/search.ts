@@ -82,6 +82,10 @@ import { recordSearchUsage } from '../lib/search-usage';
 import { nextSearchAttempt } from '../lib/search-attempt';
 import { generateResponse } from '../lib/ai-summary';
 import { rerankResults, extractGuideCitations, curateResults, conceptOrderForGuide } from '../lib/curation';
+import {
+  prioritizeCommonApplications, commonApplicationsFact, spaceTerms, rowNameMatchesSpace,
+  type CommonApplicationsPlan,
+} from '../lib/common-applications';
 import { generateRefinePrompt } from '../lib/refine';
 import { resolveGuideMentions, dropUngroundedDesignations } from '../lib/guide-links';
 import { formatCitation, composeStandardName } from '../lib/citations';
@@ -920,12 +924,33 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
   // appended to the Guide's text verbatim (or shown as a notice when there is no
   // Guide), because "always" is not something a model can be trusted with.
   let rp1Note: string | null = null;
+  // ── RP-10 leads for a space found in many building types (Dan, 12/03/26) ──
+  // "lighting hallway" → RP-10 first; "school corridor" → RP-3's circulation
+  // first, RP-10 next. Ordered BEFORE the Guide is launched, so it reads its
+  // results in this order, and again after the AI curation below, which would
+  // otherwise re-order by the rerank. Not on a pinned search (the picked
+  // application leads), a multi-query (each part names its own space) or a
+  // comparison (its order is its own spec).
+  const prioritizeCommon = !outOfScope && !isVersionComparison && !isMultiQuery && pinnedCodes.length === 0;
+  let commonPlan: CommonApplicationsPlan | null = null;
+  // An exterior question opens with RP-43 (client 10/06/26 #6), never with RP-10.
+  const commonOptions = { leadWithCommon: !isExteriorQuery(searchQuery) };
+  if (prioritizeCommon) {
+    const prioritized = prioritizeCommonApplications(allResults.results, searchQuery, commonOptions);
+    allResults.results = prioritized.results;
+    commonPlan = prioritized.plan;
+  }
   if (!outOfScope && !isVersionComparison) {
     const rp10Card = allResults.results.find(r => /^RP-10-\d{2}/i.test(String(r.application?.standard || '')));
     const rp10Id = rp10Card?.application?.standard
       || (isIlluminanceQuery(searchQuery) ? await currentCommonApplicationsStandard(env) : null);
     const rp10Name = rp10Card?.application?.standardFull || (rp10Id ? `ANSI/IES ${rp10Id}` : null);
-    if (rp10Card && rp10Name) {
+    const leadFact = commonPlan ? commonApplicationsFact(commonPlan) : null;
+    if (leadFact) {
+      // Which standard the answer opens with — the cited band then reads in
+      // that order, so cards and answer agree.
+      supersession.facts.push(leadFact);
+    } else if (rp10Card && rp10Name) {
       supersession.facts.push(
         `${rp10Name} gives illuminance recommendations for COMMON applications found across building types `
         + '(e.g. reading and writing, filing, transition and circulation spaces). Its rows are in the results: '
@@ -1182,6 +1207,12 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
     const guideText = (summary && !summary.degraded) ? (summary.textEnglish || summary.text || '') : null;
     const curated = curateResults(allResults.results, { order: rerankOrder, cited, conceptQuery, guideText });
     allResults.results = curated.results;
+    // RP-10 / building-type priority holds through the curation (Dan, 12/03/26):
+    // the rerank may judge an application-specific hallway row "better", but
+    // the client's rule is an order, not a preference.
+    if (prioritizeCommon) {
+      allResults.results = prioritizeCommonApplications(allResults.results, searchQuery, commonOptions).results;
+    }
     curation = {
       applied: curated.changed || curated.promoted > 0,
       reranked: Array.isArray(rerankOrder) && rerankOrder.length > 0,
@@ -2689,6 +2720,12 @@ const COMMON_APPLICATIONS_FAMILY = 'RP-10';
 const RP10_MIN_SCORE = 0.6;      // never admit an RP-10 row that is a poor match on its own
 const RP10_SCORE_MARGIN = 0.08;  // …nor one far below the best application match
 const RP10_MAX_ROWS = 4;
+// A row whose NAME holds the space the query names ("hallway" → "Circulation
+// corridors", Dan, 12/03/26) is admitted on a looser score: the embedding puts
+// RP-10's generic phrasing below the application-specific rows that also say
+// "corridor", which is exactly the case the client wants RP-10 to lead. The
+// Illuminance Table match floor (TYPE_MATCH_FLOOR.application) still applies.
+const RP10_NAME_MIN_SCORE = 0.5;
 
 /** The current edition of RP-10 (RP-10-20+E2 today), read from D1. Fail-open. */
 async function currentCommonApplicationsStandard(env: Env): Promise<string | null> {
@@ -2852,8 +2889,14 @@ async function runSingleSearch(rawQuery: string, filters: SearchFilters, limit: 
         const best = appMatches.reduce((m, a) => Math.max(m, a.score || 0), 0);
         const floor = Math.max(RP10_MIN_SCORE, best - RP10_SCORE_MARGIN);
         const have = new Set(appMatches.map(m => m.metadata?.application_code));
+        const terms = spaceTerms(rawQuery);
+        const named = (m: VMatch) => m.score >= RP10_NAME_MIN_SCORE && rowNameMatchesSpace(m.metadata?.excerpt_text, terms);
         const admitted = ((probe.matches || []) as unknown as VMatch[])
-          .filter(m => m.metadata?.application_code && !have.has(m.metadata.application_code) && m.score >= floor)
+          .filter(m => m.metadata?.application_code && !have.has(m.metadata.application_code)
+            && (m.score >= floor || named(m)))
+          // The rows named for the space first, so the cap never spends its
+          // slots on a better-scoring row about something else.
+          .sort((a, b) => Number(named(b)) - Number(named(a)) || b.score - a.score)
           .slice(0, RP10_MAX_ROWS);
         appMatches.push(...admitted);
       }

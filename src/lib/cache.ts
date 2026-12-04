@@ -136,7 +136,11 @@ const DATA_VERSION_KEY = 'cache:data-version';
 //     read "p. 33") — the payload gained pageLabel fields and labeled/pageOffset
 //     on the link maps, and the Guide is now shown printed pages, so a cached
 //     answer citing PDF indices must not be served.
-const SEARCH_CACHE_SCHEMA = 'v27';
+// v28: RP-10 leads the cards for a space found in many building types, and the
+//     named building type's standard leads RP-10 (Dan, 12/03/26: "lighting
+//     hallway" → RP-10 first; "school corridor" → RP-3, then RP-10); hallway =
+//     corridor = passage = passageway = circulation in the query expansion.
+const SEARCH_CACHE_SCHEMA = 'v28';
 
 function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

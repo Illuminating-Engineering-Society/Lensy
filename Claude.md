@@ -2196,6 +2196,43 @@ Order: migrate → deploy (both changes fail soft without the migration).
   2026-11-02 (migration 0028), so the first days read every returning reader as
   first-time; the chart says so when the window reaches that date. No migration.
 
+### RP-10 leads for spaces found in many building types (Dan, Teams 12/03/26)
+
+"Give RP-10 some higher priority for illuminance table result cards …
+particularly if a specific lighting application is not specified … 'lighting
+hallway' → RP-10 first, then RP-28, RP-11, RP-3 …; 'school corridor' → RP-3
+circulation lighting first, followed by RP-10, followed by anything else …
+hallway = corridor = passage = passageway = circulation."
+`src/lib/common-applications.ts`; `SEARCH_CACHE_SCHEMA` → **v28**. No migration.
+
+- **The order:** `[pinned definitions] [named building type's cards for the
+  space] [RP-10 table cards for the space] [everything else, unchanged]`
+  (`prioritizeCommonApplications`), applied in handleSearch BEFORE the Guide and
+  again AFTER the AI curation (the rerank would undo it). The Guide gets a
+  matching catalogue fact (`commonApplicationsFact`) naming who leads. Skipped
+  on comparisons, multi-queries and pinned searches; RP-10 never leads an
+  exterior question (`isExteriorQuery` → RP-43 stays the exterior default).
+- **Building type** = a fixed vocabulary → family (`CONTEXTS`: school → RP-3,
+  hospital → RP-29, senior → RP-28, apartment → RP-11, hotel → RP-9, office →
+  RP-1 …). **Space** = the query's words left after the building type and the
+  filler. A card belongs to the space by its own NAME: a table row by its levels
+  BELOW the top one (every RP-10 row sits under "Transition Circulation Spaces"),
+  a passage by its section title. No name match → nothing moves ("kiln room").
+- **"circulation" reached through the group is weak:** an RP-10 row moves only
+  on a strong match (its lobby rows are "Circulation, elevator lobbies"), while
+  the named building type's standard moves on any match — RP-3-26 titles its
+  corridor guidance just "§10.5 Circulation", and **RP-3's illuminance table has
+  no corridor row at all**, so that passage is what "RP-3 circulation first" is.
+- **Desks:** RP-10 files desk work as "Reading, Writing › Handwritten work /
+  Print media / Computer, Tablets"; `SPACE_ALIASES` maps desk/desktop/
+  workstation to words found only in those rows ("print" also names copy rooms).
+- **Retrieval:** the five words are one SYNONYMS group in query-expander (each
+  expands to all five; "hallway" used to expand to nothing). Measured on the
+  live index: "lighting hallway" → RP-10 "Circulation corridors" becomes the
+  #1 application match (0.703, was behind RP-28/RP-11). The RP-10 probe also
+  admits a row whose name holds the space at score ≥ 0.5 (`rowNameMatchesSpace`),
+  named rows first within its 4-row cap.
+
 ### A comp may run as long as a lease: 1096 days (Dan, Teams 11/20/26)
 
 "For the 12/3 Symposium we need to provide 3-year 'lease' comp access to a

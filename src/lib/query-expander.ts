@@ -62,7 +62,15 @@ const SYNONYMS = {
   'porte cochere':   'porte cochere ambulance covered entrance canopy healthcare hospital drive-up',
   'exam room':       'exam room examination clinical healthcare medical office',
   'waiting room':    'waiting room waiting area lobby reception lounge',
-  'corridor':        'corridor hallway aisle passageway circulation path',
+  // "For the purpose of IES Lens, hallway = corridor = passage = passageway =
+  // circulation" (Dan, Teams 12/03/26). One group, every member and plural
+  // expanding to all five — "hallway" used to expand to nothing, so RP-10's
+  // "Circulation corridors" rows never reached a "lighting hallway" search.
+  // (CIRCULATION_GROUP in common-applications.ts is the same list, for ordering.)
+  ...Object.fromEntries(
+    ['hallway', 'hallways', 'corridor', 'corridors', 'passage', 'passages', 'passageway', 'passageways', 'circulation']
+      .map(term => [term, 'hallway corridor passage passageway circulation']),
+  ),
 
   // ── Office ──
   'open office':     'open office workstation cubicle workspace bullpen',
