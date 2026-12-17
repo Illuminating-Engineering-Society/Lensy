@@ -111,3 +111,81 @@ npx wrangler secret put STAFF_COMPS_API_SECRET
 
 Use a new random value, not one of the existing secrets, and give the same
 value to the tool that calls the endpoint. Until it is set the route answers 404.
+
+---
+
+# Comps and purchases together: `GET /api/staff/library-access` (2026-12)
+
+Dan, asked whether leases and paid subscriptions belong on the same screen:
+"yes, we would want to be able to see all access grants on the same page.
+Individual subscriptions, assigned Sustaining Organization subscriptions,
+Leases, comps." Sustaining assignments and the subscriptions Wicket holds are
+read from Wicket by the staff tool. Comps and webstore purchases are recorded
+only in Lens, so this route returns both.
+
+```
+GET https://lens.ies.org/api/staff/library-access?email=<address>[&history=1]
+Authorization: Bearer <STAFF_COMPS_API_SECRET>
+```
+
+Same bearer, same query (`email` repeated or comma-separated, up to 10;
+`history=1`), same errors as `/api/staff/comps` (the 500 body reads
+`library access unavailable: …`). `/api/staff/comps` stays as it is.
+
+```json
+{
+  "emails": ["student@example.edu"],
+  "history": false,
+  "comps": [ /* exactly what /api/staff/comps returns */ ],
+  "purchases": [
+    {
+      "purchaseId": 11,
+      "kind": "subscription",
+      "label": "SUBSCRIPTION: Lighting Library Full Access",
+      "email": "student@example.edu",
+      "name": "Dana Ruiz",
+      "standardId": null,
+      "designation": null,
+      "title": null,
+      "productName": "Lighting Library Full Access",
+      "orderNumber": "1043",
+      "startsAt": "2026-11-01",
+      "expiresAt": "2027-10-31",
+      "state": "active",
+      "applied": true,
+      "revokedReason": null,
+      "createdAt": "2026-11-01 10:00:00"
+    },
+    {
+      "purchaseId": 10,
+      "kind": "lease",
+      "label": "LEASE: ANSI/IES RP-8-25+E2 Recommended Practice: Lighting Roadway and Parking Facilities",
+      "standardId": "RP-8-25+E2",
+      "designation": "ANSI/IES RP-8-25+E2",
+      "title": "Recommended Practice: Lighting Roadway and Parking Facilities",
+      "productName": "RP-8-25 3-Year Lease",
+      "orderNumber": "1042",
+      "startsAt": "2026-11-01",
+      "expiresAt": "2029-10-31",
+      "state": "active",
+      "applied": true,
+      "revokedReason": null
+    }
+  ]
+}
+```
+
+- One entry per SureCart purchase. `kind: "lease"` is one standard for three
+  years; `kind: "subscription"` opens the whole Library and its `expiresAt`
+  moves on each renewal.
+- `state`, `applied` and the ordering follow the comps: active, scheduled,
+  then (with `history=1`) expired and revoked; subscriptions first in each
+  group. `applied: false` means the purchase is recorded but did not reach the
+  Library; staff fix it in the Lens admin (Purchases → Resync).
+- `revokedReason` is set only on a revoked purchase: `surecart` (refund or
+  period end) or `staff` (revoked in the Lens admin).
+- `orderNumber` is SureCart's order number, for looking the order up in the
+  store.
+- Not listed: `unmapped` purchases (the product grants nothing) and `ignored`
+  ones (store test mode). They are store records, not access.
+- A 500 means neither list could be trusted. Never show it as "nothing".

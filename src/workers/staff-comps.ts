@@ -86,23 +86,38 @@ export async function handleStaffComps(request: Request, env: Env, url: URL): Pr
   if (!String(env.STAFF_COMPS_API_SECRET || '').trim()) return json({ error: 'Not found' }, 404);
   if (!(await bearerMatches(request, env.STAFF_COMPS_API_SECRET))) return json({ error: 'Unauthorized' }, 401);
 
-  const raw = url.searchParams.getAll('email').flatMap(v => v.split(',')).map(v => v.trim()).filter(Boolean);
-  if (raw.length === 0) return json({ error: 'invalid_email' }, 400);
-  if (raw.length > MAX_EMAILS) return json({ error: 'too_many_emails', max: MAX_EMAILS }, 400);
-  const emails: string[] = [];
-  for (const value of raw) {
-    const email = normalizeEmail(value);
-    if (!email) return json({ error: 'invalid_email' }, 400);
-    if (!emails.includes(email)) emails.push(email);
-  }
-
-  const history = /^(1|true|yes)$/i.test(url.searchParams.get('history') || '');
+  const parsed = parseStaffQuery(url);
+  if (!parsed.ok) return json(parsed.error, 400);
+  const { emails, history } = parsed;
   try {
     const comps = await compsForEmails(env.DB, emails, { history });
     return json({ emails, history, comps }, 200);
   } catch (err) {
     return json({ error: `comps unavailable: ${err instanceof Error ? err.message : String(err)}` }, 500);
   }
+}
+
+export type StaffQuery =
+  | { ok: true; emails: string[]; history: boolean }
+  | { ok: false; error: { error: string; max?: number } };
+
+/**
+ * `?email=` (repeated or comma-separated, ≤10, normalised, de-duplicated) and
+ * `?history=1`. Shared with GET /api/staff/library-access, so both staff
+ * routes accept exactly the same query.
+ */
+export function parseStaffQuery(url: URL): StaffQuery {
+  const raw = url.searchParams.getAll('email').flatMap(v => v.split(',')).map(v => v.trim()).filter(Boolean);
+  if (raw.length === 0) return { ok: false, error: { error: 'invalid_email' } };
+  if (raw.length > MAX_EMAILS) return { ok: false, error: { error: 'too_many_emails', max: MAX_EMAILS } };
+  const emails: string[] = [];
+  for (const value of raw) {
+    const email = normalizeEmail(value);
+    if (!email) return { ok: false, error: { error: 'invalid_email' } };
+    if (!emails.includes(email)) emails.push(email);
+  }
+  const history = /^(1|true|yes)$/i.test(url.searchParams.get('history') || '');
+  return { ok: true, emails, history };
 }
 
 /**
@@ -207,7 +222,7 @@ function scopeOf(row: GrantRow): 'documents' | 'lens' {
   return row.scope === 'lens' ? 'lens' : 'documents';
 }
 
-async function catalogFor(
+export async function catalogFor(
   db: D1Database, ids: string[],
 ): Promise<Map<string, { id: string; designation: string | null; title: string | null }>> {
   const byId = new Map<string, { id: string; designation: string | null; title: string | null }>();
@@ -242,13 +257,13 @@ function parseIds(raw: string): string[] {
   }
 }
 
-function clean(value: unknown): string | null {
+export function clean(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const s = value.trim();
   return s ? s : null;
 }
 
-function json(body: unknown, status: number): Response {
+export function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },

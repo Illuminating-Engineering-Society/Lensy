@@ -301,6 +301,7 @@ SURECART_NOTIFY = "on"
 
 # ── One person's comps for the staff tools / Light Room (2026-11-13) ──────
 # GET /api/staff/comps?email= — read-only, server-to-server (docs/STAFF_COMPS_API.md).
+# GET /api/staff/library-access?email= — comps + purchases, same secret (Light Room).
 # Secret, set via `wrangler secret put`:
 #   STAFF_COMPS_API_SECRET    its own value (it opens staff notes); the caller
 #                             sends it as a Bearer. Unset → the route 404s.
