@@ -55,6 +55,7 @@ import { sendCollectionShareEmail, isEmailAddress, resolveAppUrl } from '../lib/
 import { handleSurecartWebhook } from './surecart';
 import { handleEntitlements } from './entitlements';
 import { handleStaffComps } from './staff-comps';
+import { handleStaffLibraryAccess } from './staff-library-access';
 import { handleAdminPurchases, handleAdminPurchasesCsv } from './purchases-admin';
 import { sendLeaseExpiryReminders } from './lease-reminders';
 import { refreshTrendingTopics } from '../lib/trending-topics';
@@ -161,6 +162,11 @@ export default {
       // workers/staff-comps.ts).
       if (path === '/api/staff/comps' && request.method === 'GET') {
         return withCors(await handleStaffComps(request, env, url));
+      }
+      // Comps AND webstore purchases (leases, subscriptions) of one person, for
+      // Light Room's Individuals page; same bearer (workers/staff-library-access.ts).
+      if (path === '/api/staff/library-access' && request.method === 'GET') {
+        return withCors(await handleStaffLibraryAccess(request, env, url));
       }
 
       // ── SureCart webhook (2026-10-26) ────────────────────────────────────

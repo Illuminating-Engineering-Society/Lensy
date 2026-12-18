@@ -2277,6 +2277,27 @@ caller in `docs/STAFF_COMPS_API.md`. No migration.
   need to see. Hence its own secret, `STAFF_COMPS_API_SECRET` (unset → 404).
 - **Not built:** the Light Room side (its repo is not ours to reach from here),
   and purchases/membership access are not in the answer — comps only, as asked.
+  (Purchases: see the next section.)
+
+### Comps and purchases for Light Room: `GET /api/staff/library-access` (Dan, 2026-12)
+
+Dan: "all access grants on the same page. Individual subscriptions, assigned
+Sustaining Organization subscriptions, Leases, comps." Light Room reads
+memberships, sustaining seats/assignments and Wicket-held subscriptions from
+Wicket; comps and SureCart purchases live only here.
+`src/workers/staff-library-access.ts`, contract in `docs/STAFF_COMPS_API.md`.
+No migration.
+
+- **Answer:** `{ emails, history, comps, purchases }`. `comps` is exactly
+  `compsForEmails` (so `/api/staff/comps` is kept unchanged for any caller
+  built on it); `purchases` is the `purchases` table, leases and subscriptions
+  only — `unmapped` and `ignored` rows grant nothing and are not listed.
+- **Same model as a comp:** `state` (expired derived from the window,
+  `revoked` from the status, with `revokedReason`), `applied` from
+  `authies_applied_at` and shown, not hidden, when false.
+- **Same bearer and query** as `/api/staff/comps` (`parseStaffQuery`,
+  `STAFF_COMPS_API_SECRET`, unset → 404). A failure on either table is one 500:
+  half an answer would read as "has no purchases".
 
 ### Application names in the search auto-suggest (Dan, Teams 11/11/26)
 
