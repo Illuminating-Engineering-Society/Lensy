@@ -101,7 +101,9 @@ async function call(handler, env, path, init = {}) {
 
 const GRANT_ROW = {
   id: 7, created_at: '2026-09-18 10:00:00', email: 'student@example.edu', name: 'A Student',
-  standard_ids: '["RP-8-25+E2","RP-27-20+E1"]', start_date: '2026-09-18', end_date: '2026-12-17',
+  // end_date far in the future: these tests need a grant that is still active
+  // on whatever day they run (a 2026-12-17 end turned them red on 12/18).
+  standard_ids: '["RP-8-25+E2","RP-27-20+E1"]', start_date: '2026-09-18', end_date: '2099-12-31',
   days: 90, created_by: 'staff@ies.org', notes: 'Lighting 201', status: 'active',
   notify_sent: 1, notify_sent_at: '2026-09-18 10:00:05', notify_error: null,
   vitrium_applied_at: null, vitrium_applied_by: null, revoked_at: null, revoked_by: null,
