@@ -882,7 +882,177 @@
 
       </div>
     </section>
+    <!-- ══ Partner API ═══════════════════════════════════════════════════ -->
+    <section id="panel-partners" class="hidden fade-in">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <h2 class="font-display text-xl font-bold">Partner API</h2>
+        <div class="flex items-center gap-2">
+          <button onclick="loadPartners()" class="px-3 py-2 text-sm rounded-lg border border-gray-300 bg-white hover:bg-gray-50 transition">Refresh</button>
+          <button onclick="paOpenNew()" id="pa-new-btn" class="px-4 py-2 text-sm rounded-lg bg-brand-primary hover:bg-brand-primary-dark text-white font-medium transition">+ New partner</button>
+        </div>
+      </div>
+      <p class="text-sm text-gray-500 mb-4">
+        Outside companies that pull IES Lens content into their own software. Each has its own keys and limits,
+        so no one can copy a whole standard. Days and times are UTC.
+      </p>
+      <div id="pa-banner" class="hidden text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-4"></div>
+      <div id="pa-note" class="hidden text-sm rounded-lg px-3 py-2 mb-4"></div>
+      <div id="pa-cards" class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6"></div>
+
+      <div class="bg-white rounded-xl shadow p-5 mb-6">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
+          <h3 class="font-display font-bold">Alerts</h3>
+          <label class="inline-flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer">
+            <input id="pa-alerts-all" type="checkbox" onchange="paLoadAlerts()" class="rounded border-gray-300">
+            Include acknowledged
+          </label>
+        </div>
+        <div id="pa-alerts" class="text-sm text-gray-400">Loading…</div>
+      </div>
+
+      <div class="bg-white rounded-xl shadow overflow-hidden mb-6">
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="text-left text-xs uppercase tracking-wide text-gray-500 border-b border-gray-200">
+                <th class="px-4 py-3">Partner</th>
+                <th class="px-4 py-3">Plan</th>
+                <th class="px-4 py-3">Status</th>
+                <th class="px-4 py-3">Last call</th>
+                <th class="px-4 py-3 text-right">Requests today</th>
+                <th class="px-4 py-3 text-right">This month</th>
+                <th class="px-4 py-3" title="Share of the total new data this partner may ever receive under its current agreement">Data used (of total cap)</th>
+                <th class="px-4 py-3 text-right">Open alerts</th>
+                <th class="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="pa-rows"></tbody>
+          </table>
+        </div>
+        <p id="pa-empty" class="hidden text-center text-gray-400 text-sm py-10">No partners yet.</p>
+      </div>
+
+      <div class="bg-white rounded-xl shadow p-5">
+        <h3 class="font-display font-bold mb-1">Monthly statement</h3>
+        <p class="text-sm text-gray-500 mb-3">A spreadsheet (CSV) of what every partner used in a month, for billing.</p>
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="sr-only" for="pa-month">Month</label>
+          <input id="pa-month" type="month" class="px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white">
+          <button onclick="paDownloadStatement()" id="pa-statement-btn" class="px-3 py-2 text-sm rounded-lg border border-gray-300 bg-white hover:bg-gray-50 transition">Download monthly statement (CSV)</button>
+        </div>
+        <p id="pa-statement-note" class="hidden text-xs text-red-600 mt-2"></p>
+      </div>
+    </section>
   </main>
+
+  <!-- ── Partner API modals ─────────────────────────────────────────────── -->
+  <div id="pa-detail-modal" class="hidden fixed inset-0 z-50 flex items-start justify-center bg-black/40 modal-backdrop overflow-y-auto p-4">
+    <div class="bg-white rounded-xl shadow-xl w-full max-w-5xl my-10 fade-in">
+      <div class="px-6 py-4 border-b border-gray-200 flex items-center justify-between gap-3">
+        <h2 id="pa-d-title" class="font-display text-lg font-bold">Partner</h2>
+        <button onclick="paCloseDetail()" class="text-gray-400 hover:text-gray-600 text-xl leading-none" aria-label="Close">&times;</button>
+      </div>
+      <div class="px-6 py-5 space-y-6 text-sm">
+        <div id="pa-d-msg" class="hidden text-sm rounded-lg px-3 py-2"></div>
+        <div id="pa-d-summary"></div>
+        <div>
+          <h3 class="font-display font-bold mb-2">How much has been used</h3>
+          <div id="pa-d-budgets"></div>
+        </div>
+        <div>
+          <h3 class="font-display font-bold mb-2">Requests, last 30 days</h3>
+          <div id="pa-d-chart" class="flex items-end gap-1 h-32"></div>
+          <div id="pa-d-chart-labels" class="flex justify-between text-xs text-gray-400 mt-1"></div>
+          <div id="pa-d-endpoints" class="text-xs text-gray-500 mt-2"></div>
+        </div>
+        <div>
+          <h3 class="font-display font-bold mb-1">Coverage by standard</h3>
+          <p class="text-xs text-gray-500 mb-2">How much of each standard this partner now holds.</p>
+          <div id="pa-d-coverage" class="overflow-x-auto"></div>
+        </div>
+        <div>
+          <div class="flex items-center justify-between gap-3 mb-2">
+            <h3 class="font-display font-bold">API keys</h3>
+            <button onclick="paOpenKey()" class="px-3 py-1.5 text-sm rounded-lg bg-brand-primary hover:bg-brand-primary-dark text-white font-medium transition">Issue key</button>
+          </div>
+          <div id="pa-d-keys" class="overflow-x-auto"></div>
+        </div>
+        <div>
+          <h3 class="font-display font-bold mb-2">Recent requests</h3>
+          <div id="pa-d-requests" class="overflow-auto max-h-80"></div>
+        </div>
+        <div>
+          <h3 class="font-display font-bold mb-2">Limits and settings</h3>
+          <form onsubmit="return paSubmitEdit(event)" class="space-y-4" novalidate>
+            <div id="pa-d-form" class="space-y-4"></div>
+            <div id="pa-e-msg" class="hidden text-sm rounded-lg px-3 py-2"></div>
+            <div class="flex justify-end">
+              <button type="submit" id="pa-e-submit" class="px-4 py-2 text-sm rounded-lg bg-brand-primary hover:bg-brand-primary-dark text-white font-medium transition">Save changes</button>
+            </div>
+          </form>
+        </div>
+        <div>
+          <h3 class="font-display font-bold mb-2">History of changes</h3>
+          <div id="pa-d-audit" class="overflow-auto max-h-80"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="pa-new-modal" class="hidden fixed inset-0 z-50 flex items-start justify-center bg-black/40 modal-backdrop overflow-y-auto p-4">
+    <div class="bg-white rounded-xl shadow-xl w-full max-w-3xl my-10 fade-in">
+      <div class="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+        <h2 class="font-display text-lg font-bold">New partner</h2>
+        <button onclick="paCloseNew()" class="text-gray-400 hover:text-gray-600 text-xl leading-none" aria-label="Close">&times;</button>
+      </div>
+      <form onsubmit="return paSubmitNew(event)" class="px-6 py-5 space-y-4 text-sm" novalidate>
+        <div id="pa-n-form" class="space-y-4"></div>
+        <div id="pa-n-msg" class="hidden text-sm rounded-lg px-3 py-2"></div>
+        <div class="flex justify-end gap-2 pt-1">
+          <button type="button" onclick="paCloseNew()" class="px-4 py-2 text-sm rounded-lg border border-gray-300 hover:bg-gray-50 transition">Cancel</button>
+          <button type="submit" id="pa-n-submit" class="px-4 py-2 text-sm rounded-lg bg-brand-primary hover:bg-brand-primary-dark text-white font-medium transition">Create partner</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="pa-key-modal" class="hidden fixed inset-0 z-[60] flex items-start justify-center bg-black/40 modal-backdrop overflow-y-auto p-4">
+    <div class="bg-white rounded-xl shadow-xl w-full max-w-lg my-10 fade-in">
+      <div class="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+        <h2 class="font-display text-lg font-bold">Issue key</h2>
+        <button onclick="paCloseKey()" class="text-gray-400 hover:text-gray-600 text-xl leading-none" aria-label="Close">&times;</button>
+      </div>
+      <form id="pa-k-form" onsubmit="return paSubmitKey(event)" class="px-6 py-5 space-y-4" novalidate>
+        <div>
+          <label class="block text-xs font-medium text-gray-600 mb-1" for="pa-k-label">Label <span class="text-gray-400">(optional, e.g. “Production server”)</span></label>
+          <input id="pa-k-label" type="text" maxlength="80" autocomplete="off" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-gray-600 mb-1" for="pa-k-days">Expires after how many days? <span class="text-gray-400">(blank = never)</span></label>
+          <input id="pa-k-days" type="number" min="1" max="3650" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+        </div>
+        <div id="pa-k-msg" class="hidden text-sm rounded-lg px-3 py-2"></div>
+        <div class="flex justify-end gap-2">
+          <button type="button" onclick="paCloseKey()" class="px-4 py-2 text-sm rounded-lg border border-gray-300 hover:bg-gray-50 transition">Cancel</button>
+          <button type="submit" id="pa-k-submit" class="px-4 py-2 text-sm rounded-lg bg-brand-primary hover:bg-brand-primary-dark text-white font-medium transition">Create key</button>
+        </div>
+      </form>
+      <div id="pa-k-result" class="hidden px-6 py-5 space-y-3">
+        <p class="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+          <strong>Copy this key now. It cannot be shown again.</strong> Send it to the partner through a secure channel
+          (not ordinary email or chat). If it is lost, revoke it and issue a new one.
+        </p>
+        <label class="sr-only" for="pa-k-token">New API key</label>
+        <input id="pa-k-token" type="text" readonly autocomplete="off" spellcheck="false" onfocus="this.select()"
+               class="w-full px-3 py-2 text-xs font-mono border border-gray-300 rounded-lg bg-gray-50">
+        <p id="pa-k-copied" class="text-xs text-gray-500"></p>
+        <div class="flex justify-end gap-2">
+          <button type="button" onclick="paCopyKey()" class="px-4 py-2 text-sm rounded-lg bg-brand-primary hover:bg-brand-primary-dark text-white font-medium transition">Copy key</button>
+          <button type="button" onclick="paCloseKey()" class="px-4 py-2 text-sm rounded-lg border border-gray-300 hover:bg-gray-50 transition">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- ── Invite modal (Users tab) ─────────────────────────────────────────── -->
   <!-- ── Tutorial editor (Maintenance → Tutorials, client 10/29/26) ─────── -->
@@ -1332,6 +1502,7 @@
       ['resets',      'Device resets'],
       ['comp-access', 'Comp access'],
       ['purchases',   'Purchases'],
+      ['partners',    'Partner API'],
       ['index',       'Index health'],
       ['maintenance', 'Maintenance'],
     ];
@@ -1343,6 +1514,8 @@
         const active = currentTab === id;
         const badge = id === 'resets' && resetCounts.new > 0
           ? ` <span class="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-full text-xs ${active ? 'bg-brand-primary text-white' : 'bg-red-100 text-red-700'}">${resetCounts.new}</span>`
+          : id === 'partners' && paAlertCount > 0
+          ? ` <span class="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-full text-xs ${active ? 'bg-brand-primary text-white' : 'bg-red-100 text-red-700'}">${paAlertCount}</span>`
           : '';
         return `<a href="#${id}"
           class="px-4 py-2.5 border-b-2 font-medium transition ${active
@@ -1371,6 +1544,7 @@
           resets: loadResets,
           'comp-access': loadCompAccess,
           purchases: loadPurchases,
+          partners: loadPartners,
           index: () => {},
           maintenance: loadTutorialMedia,
         })[id]();
@@ -1418,17 +1592,21 @@
 
     // ── Overview ──────────────────────────────────────────────────────────
     async function loadOverview() {
-      const [index, users, resets, week, jobs] = await Promise.allSettled([
+      const [index, users, resets, week, jobs, partnerAlerts] = await Promise.allSettled([
         api('/api/admin/index-status?verify=0'),
         api('/api/admin/users'),
         api('/api/admin/device-resets?limit=1'),
         api('/api/admin/analytics?days=7'),
         api('/api/admin/ingest-jobs?limit=6'),
+        api('/api/admin/partners/alerts?status=open&limit=500'),
       ]);
       const val = r => (r.status === 'fulfilled' ? r.value.data : null);
       const ix = val(index), us = val(users), rs = val(resets), an = val(week), jb = val(jobs);
 
       if (rs?.counts) { resetCounts = rs.counts; renderTabs(); }
+      // The badge has to show before anyone opens the Partner API tab.
+      const pa = val(partnerAlerts);
+      if (pa?.alerts) { paAlertCount = pa.alerts.length; renderTabs(); }
 
       const cards = [];
       if (ix?.totals) {
@@ -3085,6 +3263,712 @@
       const { status, data } = await api(`/api/admin/tutorials/${encodeURIComponent(slug)}?kind=${kind}`, { method: 'DELETE' });
       document.getElementById('tv-status').textContent = status < 400 ? `Removed ${data.deleted}.` : `Failed: ${data.error || status}`;
       loadTutorialMedia();
+    }
+
+    // ── Partner API ───────────────────────────────────────────────────────
+    // For non-technical staff: every number is explained where it is shown.
+    // Partner ids are strings, so inline handlers pass a list index instead
+    // (esc() does not make a string safe inside an onclick).
+
+    // A copy of PRESETS in src/lib/partner-types.ts, to show what a plan allows
+    // before it is applied. partners-tab.test.js fails if the two drift.
+    const PA_PRESETS = {
+      evaluation: {
+        ratePerMinute: 20, dailyRequests: 300, monthlyRequests: 3000,
+        illumDailyNew: 15, illum30dNew: 60, illumCoverageCap: 100, illumPerStandardPct: 20,
+        passageDailyNew: 20, passage30dNew: 100, passageCoverageCap: 200, passagePerStandard: 10,
+        snippetChars: 200,
+      },
+      standard: {
+        ratePerMinute: 60, dailyRequests: 2000, monthlyRequests: 30000,
+        illumDailyNew: 40, illum30dNew: 250, illumCoverageCap: 400, illumPerStandardPct: 35,
+        passageDailyNew: 60, passage30dNew: 400, passageCoverageCap: 1500, passagePerStandard: 25,
+        snippetChars: 280,
+      },
+      enterprise: {
+        ratePerMinute: 120, dailyRequests: 10000, monthlyRequests: 200000,
+        illumDailyNew: 100, illum30dNew: 600, illumCoverageCap: 1000, illumPerStandardPct: 60,
+        passageDailyNew: 150, passage30dNew: 1200, passageCoverageCap: 5000, passagePerStandard: 60,
+        snippetChars: 400,
+      },
+    };
+    const PA_PLAN_NAMES = { evaluation: 'Evaluation', standard: 'Standard', enterprise: 'Enterprise', custom: 'Custom' };
+
+    // [field, label, explanation, may be unlimited]
+    const PA_LIMIT_GROUPS = [
+      ['How fast', 'How many requests the partner’s software may send.', [
+        ['ratePerMinute', 'Requests per minute', 'The most requests answered in any one minute.', false],
+        ['dailyRequests', 'Requests per day', 'The most requests answered in one day.', false],
+        ['monthlyRequests', 'Requests per month', 'The most requests answered in one calendar month.', false],
+      ]],
+      ['How much new illuminance data', 'Illuminance values (lux / footcandles). Asking again for a value the partner already received is free.', [
+        ['illumDailyNew', 'New values per day', 'Values not received before that may be handed out in one day.', true],
+        ['illum30dNew', 'New values per 30 days', 'The same, added up over any 30 days.', true],
+        ['illumCoverageCap', 'Total new values', 'The most distinct values the partner may hold since the coverage start date.', true],
+        ['illumPerStandardPct', 'Share of any one standard (%)', 'The most of a single standard’s values the partner may receive, as a percentage (at least 10 values).', true],
+      ]],
+      ['How much new passage text', 'Short excerpts from the text of standards. Repeats are free.', [
+        ['passageDailyNew', 'New passages per day', 'Excerpts not received before that may be handed out in one day.', true],
+        ['passage30dNew', 'New passages per 30 days', 'The same, added up over any 30 days.', true],
+        ['passageCoverageCap', 'Total new passages', 'The most distinct excerpts the partner may hold since the coverage start date.', true],
+        ['passagePerStandard', 'Passages from any one standard', 'The most distinct excerpts taken from a single standard.', true],
+        ['snippetChars', 'Excerpt length (characters)', 'How much of each passage is shown, from 40 to 500 characters.', false],
+      ]],
+    ];
+    const PA_LIMIT_FIELDS = PA_LIMIT_GROUPS.flatMap(g => g[2]);
+
+    const PA_SCOPES = [
+      ['catalog', 'Catalogue', 'The list of standards and collections, with titles, covers and links.'],
+      ['outline', 'Outlines', 'Each standard’s table of contents (section titles and page numbers).'],
+      ['definitions', 'Definitions', 'Lighting terms and their definitions.'],
+      ['illuminance', 'Illuminance values', 'Recommended light levels from the tables. Limited by the “new illuminance data” numbers.'],
+      ['passages', 'Passages', 'Short text excerpts. Excerpts that quote light levels are left out unless Illuminance values is also ticked.'],
+    ];
+
+    // [field, label, help, kind]
+    const PA_DETAIL_FIELDS = [
+      ['name', 'Company name', '', 'text'],
+      ['contactName', 'Contact person', '', 'text'],
+      ['contactEmail', 'Contact email', '', 'email'],
+    ];
+    const PA_LICENCE_FIELDS = [
+      ['collections', 'Licensed collections', 'One per line, spelled as in the catalogue. Leave this and the next box blank for all current standards.', 'lines'],
+      ['standardsAllowlist', 'Licensed standards', 'Standard ids such as RP-8-25, separated by commas or lines. Added to the collections above.', 'list'],
+      ['ipAllowlist', 'Allowed IP addresses', 'Optional. The partner’s server addresses or CIDR ranges. Blank = calls from anywhere.', 'list'],
+    ];
+    const PA_AGREEMENT_FIELDS = [
+      ['agreementRef', 'Agreement reference', 'Contract number or file name, printed on the monthly statement.', 'text'],
+      ['agreementEnds', 'Agreement ends', 'For your records only: access does NOT stop by itself on this date.', 'date'],
+      ['termsVersion', 'Terms version', 'Which version of the API terms this partner accepted.', 'text'],
+      ['cacheTtlHours', 'Partner may store answers for (hours)', 'How long their software may keep a copy (0 to 720).', 'number'],
+      ['notes', 'Staff notes', 'Never shown to the partner.', 'area'],
+    ];
+    const PA_TEXT_FIELDS = [...PA_DETAIL_FIELDS, ...PA_LICENCE_FIELDS, ...PA_AGREEMENT_FIELDS];
+
+    const PA_INPUT = 'w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white';
+    const PA_ACTIONS = {
+      'partner.create': 'Partner created', 'partner.update': 'Settings changed',
+      'partner.suspend': 'Suspended', 'partner.resume': 'Resumed',
+      'partner.coverage_reset': 'Coverage reset', 'key.create': 'Key issued', 'key.revoke': 'Key revoked',
+      'alert.ack': 'Alert acknowledged', 'partner.auto_suspend': 'Suspended automatically',
+    };
+
+    let paRows = [];
+    let paAlertCount = 0;
+    let paMigrationNeeded = false;
+    let paOpen = null;         // the partner whose detail is showing: { id, partner, keys, initial }
+    let paOpenSeq = 0;         // a slow answer for a partner since closed is dropped
+    let paKeyCopied = false;
+
+    const paTime = ts => ts ? `${new Date(ts * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'never';
+    const paCap = v => v === null || v === undefined ? 'no limit' : fmt(v);
+    const paPill = (tone, text) => `<span class="inline-block px-2 py-0.5 rounded-full text-xs font-medium ${tone}">${esc(text)}</span>`;
+    const paPlanPill = preset => paPill('bg-blue-100 text-blue-800', PA_PLAN_NAMES[preset] || preset);
+    const paStatusPill = status => status === 'active'
+      ? paPill('bg-green-100 text-green-800', 'Active') : paPill('bg-red-100 text-red-700', 'Suspended');
+
+    function paMessage(id, text, tone) {
+      const box = document.getElementById(id);
+      box.textContent = text || '';
+      const tones = { ok: 'bg-green-50 text-green-800', warn: 'bg-amber-50 text-amber-800', bad: 'bg-red-50 text-red-700' };
+      box.className = `text-sm rounded-lg px-3 py-2 ${tones[tone] || tones.bad}${text ? '' : ' hidden'}`;
+    }
+
+    // One place for "did that work": business errors and a dropped connection
+    // both become a sentence in the box the caller names.
+    async function paCall(path, options, msgId) {
+      try {
+        const { status, data } = await api(path, options);
+        if (status < 400) return data;
+        paMessage(msgId, data.error || `That did not work (error ${status}).`);
+      } catch (err) {
+        if (err.message !== 'session_lost') paMessage(msgId, 'Could not reach the server. Please try again.');
+      }
+      return null;
+    }
+
+    function paBar(percent, label) {
+      if (percent === null || percent === undefined) {
+        return `<div class="text-xs text-gray-400">${esc(label)}: no limit</div>`;
+      }
+      const tone = percent >= 100 ? 'bg-red-600' : percent >= 80 ? 'bg-orange-500' : percent >= 50 ? 'bg-amber-400' : 'bg-green-500';
+      return `<div class="min-w-[140px]">
+        <div class="flex justify-between text-xs text-gray-500"><span>${esc(label)}</span><span>${esc(percent)}%</span></div>
+        <div class="h-1.5 rounded-full bg-gray-100 overflow-hidden"><div class="h-full ${tone}" style="width:${Math.min(100, Math.max(0, Number(percent) || 0))}%"></div></div>
+      </div>`;
+    }
+
+    async function loadPartners() {
+      const month = document.getElementById('pa-month');
+      if (!month.value) month.value = new Date().toISOString().slice(0, 7);
+      paMessage('pa-note', '');
+      const data = await paCall('/api/admin/partners', {}, 'pa-note');
+      paMigrationNeeded = !!data?.migration_required;
+      paRows = data?.partners || [];
+
+      const banner = document.getElementById('pa-banner');
+      const notices = [];
+      if (paMigrationNeeded) {
+        notices.push('The database is not set up for the Partner API yet. Ask a developer to apply migration 0034_partner_api.sql.');
+      }
+      if (data?.apiEnabled === false) notices.push('The Partner API is switched OFF, so partners cannot connect. You can still set them up here; a developer turns it on.');
+      banner.textContent = notices.join(' ');
+      banner.classList.toggle('hidden', notices.length === 0);
+      document.getElementById('pa-new-btn').disabled = paMigrationNeeded;
+      document.getElementById('pa-statement-btn').disabled = paMigrationNeeded;
+
+      if (data) renderPartners(data.unidentifiedAlerts || 0);
+      await paLoadAlerts();
+    }
+
+    function renderPartners(unidentifiedAlerts) {
+      paAlertCount = paRows.reduce((n, p) => n + (p.openAlerts || 0), unidentifiedAlerts);
+      renderTabs();
+      document.getElementById('pa-cards').innerHTML = [
+        statCard('Active partners', fmt(paRows.filter(p => p.status === 'active').length),
+          { sub: `${fmt(paRows.filter(p => p.status !== 'active').length)} suspended` }),
+        statCard('Requests today', fmt(paRows.reduce((n, p) => n + (p.requestsToday || 0), 0))),
+        statCard('Open alerts', fmt(paAlertCount), { tone: paAlertCount > 0 ? 'bad' : undefined }),
+      ].join('');
+      document.getElementById('pa-rows').innerHTML = paRows.map((p, i) => `
+        <tr class="border-b border-gray-100 hover:bg-gray-50 align-top">
+          <td class="px-4 py-3"><span class="font-medium">${esc(p.name)}</span>
+            <p class="text-xs text-gray-400">${fmt(p.activeKeys)} active key${p.activeKeys === 1 ? '' : 's'}</p></td>
+          <td class="px-4 py-3">${paPlanPill(p.preset)}</td>
+          <td class="px-4 py-3">${paStatusPill(p.status)}</td>
+          <td class="px-4 py-3 text-xs text-gray-500 whitespace-nowrap">${esc(paTime(p.lastCallAt))}</td>
+          <td class="px-4 py-3 text-right">${fmt(p.requestsToday)}</td>
+          <td class="px-4 py-3 text-right">${fmt(p.requestsMonth)}</td>
+          <td class="px-4 py-3 space-y-1">${paBar(p.budgetPct?.illuminance?.coverage, 'Illuminance')}${paBar(p.budgetPct?.passage?.coverage, 'Passages')}</td>
+          <td class="px-4 py-3 text-right ${p.openAlerts ? 'text-red-600 font-semibold' : 'text-gray-400'}">${fmt(p.openAlerts)}</td>
+          <td class="px-4 py-3 text-right whitespace-nowrap text-xs"><button onclick="paOpenPartner(${i})" class="text-brand-secondary hover:underline">Open</button></td>
+        </tr>`).join('');
+      document.getElementById('pa-empty').classList.toggle('hidden', paRows.length > 0);
+    }
+
+    // ── Alerts ──
+    function renderPartnerAlerts(alerts) {
+      const SEVERITY = { critical: 'bg-red-100 text-red-700', warn: 'bg-amber-100 text-amber-800', info: 'bg-gray-200 text-gray-600' };
+      const box = document.getElementById('pa-alerts');
+      if (!alerts.length) {
+        box.innerHTML = '<p class="text-gray-400">No alerts to deal with.</p>';
+        return;
+      }
+      box.innerHTML = alerts.map(a => `
+        <div class="py-3 border-b border-gray-100 last:border-0 flex flex-wrap items-start justify-between gap-3 text-ink">
+          <div class="max-w-3xl">
+            <p>${paPill(SEVERITY[a.severity] || SEVERITY.info, a.severity)}
+              <span class="font-medium">${esc(a.title)}</span>
+              <span class="text-xs text-gray-400">${esc(a.partnerName || 'Unknown partner')} · ${esc(a.day)}</span></p>
+            <p class="text-sm text-gray-600 mt-1">${esc(a.sentence)}</p>
+            <p class="text-sm mt-0.5"><strong>What to do:</strong> ${esc(a.recommendedAction)}</p>
+          </div>
+          ${a.acknowledgedAt
+            ? `<p class="text-xs text-gray-400">Acknowledged by ${esc(a.acknowledgedBy || '—')}</p>`
+            : `<button onclick="paAck(${Number(a.id)})" class="px-3 py-1.5 text-sm rounded-lg border border-gray-300 bg-white hover:bg-gray-50 transition">Acknowledge</button>`}
+        </div>`).join('');
+    }
+
+    async function paLoadAlerts() {
+      const all = document.getElementById('pa-alerts-all').checked;
+      const data = await paCall(`/api/admin/partners/alerts?limit=200${all ? '' : '&status=open'}`, {}, 'pa-note');
+      if (data) renderPartnerAlerts(data.alerts || []);
+      else document.getElementById('pa-alerts').textContent = 'Could not load alerts.';
+    }
+
+    async function paAck(id) {
+      if (await paCall(`/api/admin/partners/alerts/${id}/ack`, { method: 'POST' }, 'pa-note')) await loadPartners();
+    }
+
+    function paDownloadStatement() {
+      const month = document.getElementById('pa-month').value.trim();
+      const note = document.getElementById('pa-statement-note');
+      const ok = /^\d{4}-(0[1-9]|1[0-2])$/.test(month);
+      note.classList.toggle('hidden', ok);
+      note.textContent = ok ? '' : 'Choose a month first (YYYY-MM).';
+      if (ok) window.location.href = `/api/admin/partners/statement.csv?month=${month}`;
+    }
+
+    // ── Settings form (shared by "new" and "edit") ──
+    function paField(prefix, [field, label, help, kind], value) {
+      const id = `${prefix}-${field}`;
+      const input = kind === 'lines' || kind === 'list' || kind === 'area'
+        ? `<textarea id="${id}" rows="2" class="${PA_INPUT}">${esc(value)}</textarea>`
+        : `<input id="${id}" type="${kind}" value="${esc(value)}" autocomplete="off" class="${PA_INPUT}">`;
+      return `<div><label class="block text-xs font-medium text-gray-600 mb-1" for="${id}">${esc(label)}</label>${input}
+        ${help ? `<p class="text-xs text-gray-400 mt-1">${esc(help)}</p>` : ''}</div>`;
+    }
+
+    const paSection = (title, body) => `<fieldset class="border border-gray-200 rounded-lg p-4">
+      <legend class="px-1 font-semibold">${esc(title)}</legend>${body}</fieldset>`;
+
+    function paScopeBoxes(prefix, chosen) {
+      return paSection('Which data may they use?', PA_SCOPES.map(([s, label, help]) => `
+        <label class="flex items-start gap-2 py-1 cursor-pointer">
+          <input type="checkbox" id="${prefix}-scope-${s}" class="rounded border-gray-300 mt-1"${chosen.includes(s) ? ' checked' : ''}>
+          <span><span class="font-medium">${label}</span> <span class="text-xs text-gray-500">${help}</span></span>
+        </label>`).join(''));
+    }
+
+    const paReadScopes = prefix => PA_SCOPES.map(s => s[0])
+      .filter(s => document.getElementById(`${prefix}-scope-${s}`).checked);
+
+    // The form as typed. Saving compares this with what was loaded and sends
+    // only what changed, so an untouched blank box never widens a licence.
+    function paFormState(p) {
+      const state = { preset: p.preset, scopes: [...p.scopes], autoSuspend: !!p.autoSuspend };
+      for (const [field, , , kind] of PA_TEXT_FIELDS) {
+        const v = p[field];
+        state[field] = Array.isArray(v) ? v.join(kind === 'lines' ? '\n' : ', ') : String(v ?? '');
+      }
+      for (const [field] of PA_LIMIT_FIELDS) {
+        state[field] = String(p[field] ?? '');
+        state[`${field}_none`] = p[field] === null;
+      }
+      return state;
+    }
+
+    function paListValue(text, kind) {
+      const entries = text.split(kind === 'lines' ? /\n/ : /[\n,]/).map(s => s.trim()).filter(Boolean);
+      return entries.length ? entries : null;
+    }
+
+    function paBuildPatch(initial, now) {
+      const patch = {};
+      const presetChanged = now.preset !== initial.preset;
+      if (presetChanged) patch.preset = now.preset;
+      const applied = presetChanged ? PA_PRESETS[now.preset] : null;
+
+      for (const [field, label, , unlimitable] of PA_LIMIT_FIELDS) {
+        const none = unlimitable && now[`${field}_none`];
+        const text = String(now[field]).trim();
+        if (!applied && now[`${field}_none`] === initial[`${field}_none`] && (none || text === initial[field])) continue;
+        // Blank is never read as "unlimited": that has to be ticked.
+        if (!none && !/^\d+$/.test(text)) {
+          return { error: `${label}: enter a whole number${unlimitable ? ' or tick “No limit”' : ''}.` };
+        }
+        const value = none ? null : Number(text);
+        if (!applied || applied[field] !== value) patch[field] = value;
+      }
+      for (const [field, , , kind] of PA_TEXT_FIELDS) {
+        if (now[field] === initial[field]) continue;
+        const text = now[field].trim();
+        if (kind === 'lines' || kind === 'list') patch[field] = paListValue(text, kind);
+        else if (kind === 'number') {
+          if (!/^\d+$/.test(text)) return { error: 'Storage hours: enter a whole number.' };
+          patch[field] = Number(text);
+        } else patch[field] = field === 'name' ? text : text || null;
+      }
+      if (now.scopes.join() !== initial.scopes.join()) patch.scopes = now.scopes;
+      if (now.autoSuspend !== initial.autoSuspend) patch.autoSuspend = now.autoSuspend;
+      return { patch };
+    }
+
+    function paRenderEditForm(p) {
+      const state = paFormState(p);
+      const fields = list => `<div class="grid sm:grid-cols-2 gap-3">${list.map(f => paField('pa-e', f, state[f[0]])).join('')}</div>`;
+      const limits = PA_LIMIT_GROUPS.map(([title, intro, list]) => paSection(title, `
+        <p class="text-xs text-gray-500 mb-3">${intro}</p>
+        <div class="grid sm:grid-cols-2 gap-3">${list.map(([field, label, help, unlimitable]) => `
+          <div>
+            <label class="block text-xs font-medium text-gray-600 mb-1" for="pa-e-${field}">${label}</label>
+            <div class="flex items-center gap-2">
+              <input id="pa-e-${field}" type="number" min="0" value="${esc(state[field])}" class="${PA_INPUT}">
+              ${unlimitable ? `<label class="inline-flex items-center gap-1 text-xs text-gray-600 whitespace-nowrap">
+                <input type="checkbox" id="pa-e-${field}_none"${state[`${field}_none`] ? ' checked' : ''}> No limit</label>` : ''}
+            </div>
+            <p class="text-xs text-gray-400 mt-1">${help}</p>
+          </div>`).join('')}</div>`)).join('');
+      const emptyLicence = [p.collections, p.standardsAllowlist].some(v => Array.isArray(v) && v.length === 0)
+        ? '<p class="text-xs text-amber-700 mb-2">A licence list on this partner is set to “nothing”. It stays that way unless you edit that box.</p>' : '';
+      document.getElementById('pa-d-form').innerHTML = `
+        <div>
+          <label class="block text-xs font-medium text-gray-600 mb-1" for="pa-e-preset">Plan</label>
+          <select id="pa-e-preset" onchange="paApplyPreset()" class="${PA_INPUT}">
+            ${Object.entries(PA_PLAN_NAMES).map(([v, l]) => `<option value="${v}"${v === p.preset ? ' selected' : ''}>${l}</option>`).join('')}
+          </select>
+          <p class="text-xs text-gray-400 mt-1">Choosing a plan fills in its numbers below. Changing any number makes the plan “Custom”.</p>
+        </div>
+        ${limits}
+        ${paScopeBoxes('pa-e', p.scopes)}
+        ${paSection('Company', fields(PA_DETAIL_FIELDS))}
+        ${paSection('What they are licensed for, and from where', emptyLicence + fields(PA_LICENCE_FIELDS))}
+        ${paSection('Agreement and notes', fields(PA_AGREEMENT_FIELDS))}
+        <label class="flex items-center gap-2 cursor-pointer">
+          <input type="checkbox" id="pa-e-autoSuspend" class="rounded border-gray-300"${p.autoSuspend ? ' checked' : ''}>
+          <span>Suspend automatically if usage looks like copying <span class="text-xs text-gray-500">(recommended)</span></span>
+        </label>`;
+      return state;
+    }
+
+    function paApplyPreset() {
+      const numbers = PA_PRESETS[document.getElementById('pa-e-preset').value];
+      if (!numbers) return;
+      for (const [field, , , unlimitable] of PA_LIMIT_FIELDS) {
+        document.getElementById(`pa-e-${field}`).value = String(numbers[field]);
+        if (unlimitable) document.getElementById(`pa-e-${field}_none`).checked = false;
+      }
+    }
+
+    function paReadEditForm() {
+      const get = id => document.getElementById(`pa-e-${id}`);
+      const state = {
+        preset: get('preset').value, scopes: paReadScopes('pa-e'), autoSuspend: get('autoSuspend').checked,
+      };
+      for (const [field] of PA_TEXT_FIELDS) state[field] = get(field).value;
+      for (const [field, , , unlimitable] of PA_LIMIT_FIELDS) {
+        state[field] = get(field).value;
+        state[`${field}_none`] = unlimitable ? get(`${field}_none`).checked : false;
+      }
+      return state;
+    }
+
+    async function paSubmitEdit(ev) {
+      ev.preventDefault();
+      if (!paOpen?.initial) return false;
+      const { id, initial } = paOpen;
+      const { patch, error } = paBuildPatch(initial, paReadEditForm());
+      if (error) { paMessage('pa-e-msg', error); return false; }
+      if (!Object.keys(patch).length) { paMessage('pa-e-msg', 'Nothing has changed.', 'warn'); return false; }
+      const btn = document.getElementById('pa-e-submit');
+      btn.disabled = true;
+      try {
+        const data = await paCall(`/api/admin/partners/${encodeURIComponent(id)}`,
+          { method: 'PATCH', body: JSON.stringify(patch) }, 'pa-e-msg');
+        if (data) {
+          await paRefreshOpen(true);
+          const warnings = data.warnings || [];
+          paMessage('pa-e-msg', ['Saved.', ...warnings].join(' '), warnings.length ? 'warn' : 'ok');
+        }
+      } finally {
+        btn.disabled = false;
+      }
+      return false;
+    }
+
+    // ── New partner ──
+    function paPresetTable() {
+      const names = Object.keys(PA_PRESETS);
+      return `<div class="overflow-x-auto"><table class="w-full text-xs">
+        <thead><tr class="text-left text-gray-500 border-b border-gray-200"><th class="py-1 pr-3">What each plan allows</th>
+          ${names.map(n => `<th class="py-1 px-2 text-right">${PA_PLAN_NAMES[n]}</th>`).join('')}</tr></thead>
+        <tbody>${PA_LIMIT_GROUPS.map(([title, , list]) => `
+          <tr><td colspan="4" class="pt-2 font-semibold">${title}</td></tr>
+          ${list.map(([field, label]) => `<tr class="border-b border-gray-100"><td class="py-1 pr-3 text-gray-600">${label}</td>
+            ${names.map(n => `<td class="py-1 px-2 text-right">${fmt(PA_PRESETS[n][field])}</td>`).join('')}</tr>`).join('')}`).join('')}
+        </tbody></table></div>`;
+    }
+
+    function paOpenNew() {
+      const fields = list => `<div class="grid sm:grid-cols-2 gap-3">${list.map(f => paField('pa-n', f, '')).join('')}</div>`;
+      document.getElementById('pa-n-form').innerHTML = `
+        ${fields(PA_DETAIL_FIELDS)}
+        <div>
+          <label class="block text-xs font-medium text-gray-600 mb-1" for="pa-n-preset">Plan</label>
+          <select id="pa-n-preset" class="${PA_INPUT}">
+            ${Object.keys(PA_PRESETS).map(v => `<option value="${v}">${PA_PLAN_NAMES[v]}</option>`).join('')}
+          </select>
+          <p class="text-xs text-gray-400 mt-1">You can fine-tune every number after the partner is created.</p>
+        </div>
+        ${paPresetTable()}
+        ${paScopeBoxes('pa-n', ['catalog'])}
+        ${paSection('What they are licensed for, and from where', fields(PA_LICENCE_FIELDS))}
+        ${paSection('Agreement and notes', fields(PA_AGREEMENT_FIELDS.filter(f => f[0] !== 'cacheTtlHours')))}`;
+      document.getElementById('pa-n-preset').value = 'evaluation';
+      paMessage('pa-n-msg', '');
+      document.getElementById('pa-new-modal').classList.remove('hidden');
+    }
+    function paCloseNew() { document.getElementById('pa-new-modal').classList.add('hidden'); }
+
+    async function paSubmitNew(ev) {
+      ev.preventDefault();
+      const body = { preset: document.getElementById('pa-n-preset').value, scopes: paReadScopes('pa-n') };
+      for (const [field, , , kind] of PA_TEXT_FIELDS) {
+        if (field === 'cacheTtlHours') continue;
+        const text = document.getElementById(`pa-n-${field}`).value.trim();
+        if (text) body[field] = kind === 'lines' || kind === 'list' ? paListValue(text, kind) : text;
+      }
+      if (!body.name) { paMessage('pa-n-msg', 'Enter the company name.'); return false; }
+      const btn = document.getElementById('pa-n-submit');
+      btn.disabled = true;
+      try {
+        const data = await paCall('/api/admin/partners', { method: 'POST', body: JSON.stringify(body) }, 'pa-n-msg');
+        if (data) {
+          paCloseNew();
+          await loadPartners();
+          await paShowPartner(data.partner.id);
+          const warnings = data.warnings || [];
+          paMessage('pa-d-msg', ['Partner created. Next, issue a key.', ...warnings].join(' '), warnings.length ? 'warn' : 'ok');
+        }
+      } finally {
+        btn.disabled = false;
+      }
+      return false;
+    }
+
+    // ── One partner ──
+    const PA_DETAIL_PANES = ['summary', 'budgets', 'chart', 'chart-labels', 'endpoints', 'coverage', 'keys', 'requests', 'form', 'audit'];
+
+    function paOpenPartner(index) {
+      if (paRows[index]) paShowPartner(paRows[index].id);
+    }
+
+    async function paShowPartner(id) {
+      paOpen = { id };
+      document.getElementById('pa-d-title').textContent = 'Loading…';
+      for (const pane of PA_DETAIL_PANES) document.getElementById(`pa-d-${pane}`).innerHTML = '';
+      paMessage('pa-d-msg', '');
+      paMessage('pa-e-msg', '');
+      document.getElementById('pa-detail-modal').classList.remove('hidden');
+      await paRefreshOpen(true);
+    }
+
+    function paCloseDetail() {
+      paOpen = null;
+      paOpenSeq++;
+      document.getElementById('pa-detail-modal').classList.add('hidden');
+    }
+
+    // withForm = false keeps half-typed settings when only a key changed.
+    async function paRefreshOpen(withForm) {
+      if (!paOpen) return;
+      const id = paOpen.id;
+      const seq = ++paOpenSeq;
+      const base = `/api/admin/partners/${encodeURIComponent(id)}`;
+      const [detail, usage, coverage, requests, audit] = await Promise.all(
+        ['', '/usage?days=30', '/coverage', '/requests?limit=50', '/audit?limit=100']
+          .map(path => paCall(base + path, {}, 'pa-d-msg')));
+      if (seq !== paOpenSeq || !paOpen) return;
+      if (!detail) { document.getElementById('pa-d-title').textContent = 'Could not load this partner'; return; }
+      paOpen.partner = detail.partner;
+      paOpen.keys = detail.keys || [];
+      renderPartnerSummary(detail.partner);
+      renderPartnerBudgets(detail);
+      renderPartnerKeys(paOpen.keys);
+      renderPartnerUsage(usage);
+      renderPartnerCoverage(coverage);
+      renderPartnerRequests(requests);
+      renderPartnerAudit(audit);
+      if (withForm || !paOpen.initial) paOpen.initial = paRenderEditForm(detail.partner);
+    }
+
+    function renderPartnerSummary(p) {
+      document.getElementById('pa-d-title').textContent = p.name;
+      const btn = 'px-3 py-1.5 text-sm rounded-lg border border-gray-300 bg-white hover:bg-gray-50 transition';
+      document.getElementById('pa-d-summary').innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <p>${paStatusPill(p.status)} ${paPlanPill(p.preset)}
+            <span class="text-xs text-gray-500">Coverage counted since ${esc(p.coverageSince)}</span></p>
+          <div class="flex gap-2">
+            ${p.status === 'active'
+              ? `<button onclick="paSuspend()" class="${btn} text-red-600">Suspend</button>`
+              : `<button onclick="paResume()" class="${btn} text-green-700">Resume</button>`}
+            <button onclick="paResetCoverage()" class="${btn}">Reset coverage</button>
+          </div>
+        </div>
+        ${p.status === 'active' ? '' : `<p class="mt-2 text-sm text-red-700 bg-red-50 rounded-lg px-3 py-2">
+          Suspended ${esc(paTime(p.suspendedAt))} by ${esc(p.suspendedBy || '—')}: ${esc(p.suspendedReason || 'no reason recorded')}</p>`}`;
+    }
+
+    function renderPartnerBudgets({ budgets, counters }) {
+      const windows = [['daily', 'Today'], ['rolling30d', 'Last 30 days'], ['coverage', 'Total']];
+      const usedOf = (w, label) => paBar(w.cap === null ? null : w.cap > 0 ? Math.floor(w.used * 100 / w.cap) : 100, label)
+        + `<p class="text-xs text-gray-400">${fmt(w.used)} of ${paCap(w.cap)}</p>`;
+      const column = (title, body) => `<div class="space-y-2"><p class="font-medium">${title}</p>${body}</div>`;
+      document.getElementById('pa-d-budgets').innerHTML = `<div class="grid sm:grid-cols-3 gap-4">
+        ${column('Requests', [['minute', 'This minute'], ['day', 'Today'], ['month', 'This month']]
+          .map(([k, label]) => usedOf({ used: counters[k].used, cap: counters[k].limit }, label)).join(''))}
+        ${column('New illuminance values', windows.map(([k, label]) => usedOf(budgets.illuminance[k], label)).join(''))}
+        ${column('New passages', windows.map(([k, label]) => usedOf(budgets.passage[k], label)).join(''))}
+      </div>`;
+    }
+
+    function paTable(headers, rows, empty) {
+      if (!rows.length) return `<p class="text-gray-400">${empty}</p>`;
+      return `<table class="w-full text-xs"><thead><tr class="text-left uppercase tracking-wide text-gray-500 border-b border-gray-200">
+        ${headers.map(h => `<th class="py-2 pr-3">${h}</th>`).join('')}</tr></thead>
+        <tbody>${rows.map(cells => `<tr class="border-b border-gray-100 align-top">
+          ${cells.map(c => `<td class="py-1.5 pr-3">${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    }
+
+    function renderPartnerKeys(keys) {
+      const nowSeconds = Date.now() / 1000;
+      document.getElementById('pa-d-keys').innerHTML = paTable(
+        ['Label', 'Ends in', 'Status', 'Created', 'Expires', 'Last used', ''],
+        keys.map((k, i) => {
+          const expired = k.expiresAt && k.expiresAt <= nowSeconds;
+          return [
+            esc(k.label || '—'), `<span class="font-mono">…${esc(k.last4)}</span>`,
+            k.status !== 'active' ? paPill('bg-gray-200 text-gray-600', 'Revoked')
+              : expired ? paPill('bg-gray-200 text-gray-600', 'Expired') : paPill('bg-green-100 text-green-800', 'Active'),
+            esc(paTime(k.createdAt)), esc(paTime(k.expiresAt)), esc(paTime(k.lastUsedAt)),
+            k.status === 'active' ? `<button onclick="paRevoke(${i})" class="text-red-600 hover:underline">Revoke key</button>` : '',
+          ];
+        }), 'No keys yet. The partner cannot connect until one is issued.');
+    }
+
+    function renderPartnerUsage(usage) {
+      const chart = document.getElementById('pa-d-chart');
+      if (!usage) { chart.innerHTML = '<p class="text-gray-400">Could not load usage.</p>'; return; }
+      const byDay = Object.fromEntries((usage.days || []).map(d => [d.day, d]));
+      const today = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
+      const bars = Array.from({ length: 30 }, (_, i) => {
+        const d = new Date(today - (29 - i) * 86400e3).toISOString().slice(0, 10);
+        return { ...(byDay[d] || {}), day: d };
+      });
+      const max = Math.max(1, ...bars.map(b => Number(b.requests) || 0));
+      chart.innerHTML = bars.map(b => {
+        const n = Number(b.requests) || 0;
+        const title = `${b.day}: ${fmt(n)} requests, ${fmt(b.errors)} errors, ${fmt(b.new_records)} new items, ${fmt(b.withheld)} withheld`;
+        return `<div class="flex-1 min-w-[2px] rounded-t ${n ? 'bg-brand-secondary' : 'bg-gray-100'}" style="height:${n ? Math.max(4, Math.round(n / max * 100)) : 2}%" title="${esc(title)}"></div>`;
+      }).join('');
+      document.getElementById('pa-d-chart-labels').innerHTML = `<span>${esc(bars[0].day)}</span><span>${esc(bars[29].day)}</span>`;
+      document.getElementById('pa-d-endpoints').innerHTML = (usage.by_endpoint || []).map(e =>
+        `${esc(e.endpoint)}: ${fmt(e.requests)} requests, ${fmt(e.errors)} errors`).join(' · ') || 'No traffic in this period.';
+    }
+
+    function renderPartnerCoverage(coverage) {
+      const box = document.getElementById('pa-d-coverage');
+      if (!coverage) { box.innerHTML = '<p class="text-gray-400">Could not load coverage.</p>'; return; }
+      const rows = [['Illuminance values', coverage.illuminance], ['Passages', coverage.passage]]
+        .flatMap(([label, kind]) => (kind?.standards || []).map(s => [
+          `<span class="font-mono">${esc(s.standardId)}</span>`, label, fmt(s.used), paCap(s.cap), paCap(s.remaining),
+          label === 'Passages' ? '—' : fmt(s.activeRows),
+        ]));
+      box.innerHTML = paTable(['Standard', 'Kind', 'Received', 'Most allowed', 'Still available', 'Rows in the standard'],
+        rows, 'Nothing has been handed out since the coverage start date.');
+    }
+
+    function renderPartnerRequests(data) {
+      const box = document.getElementById('pa-d-requests');
+      if (!data) { box.innerHTML = '<p class="text-gray-400">Could not load requests.</p>'; return; }
+      box.innerHTML = paTable(['Time', 'Request', 'Result', 'Search text', 'Returned', 'New', 'Withheld', 'From'],
+        (data.requests || []).map(r => [
+          esc(paTime(r.ts)), esc(r.endpoint),
+          `<span class="${r.status < 400 ? 'text-green-700' : 'text-red-600'}">${esc(r.status)}${r.error_code ? ' ' + esc(r.error_code) : ''}</span>`,
+          esc(r.query || (r.filters ? JSON.stringify(r.filters) : '—')),
+          fmt(r.results), fmt(r.new_units), fmt(r.withheld),
+          esc([r.ip, r.country].filter(Boolean).join(' · ') || '—'),
+        ]), 'No requests yet.');
+    }
+
+    function paAuditText(entry) {
+      const d = entry.detail || {};
+      if (d.changes) {
+        return Object.entries(d.changes)
+          .map(([k, v]) => `${k}: ${v.from ?? 'none'} → ${v.to ?? 'none'}`).join('; ');
+      }
+      if (d.reason) return `Reason: ${d.reason}`;
+      return Object.entries(d).filter(([, v]) => v !== null && typeof v !== 'object')
+        .map(([k, v]) => `${k}: ${v}`).join('; ');
+    }
+
+    function renderPartnerAudit(data) {
+      const box = document.getElementById('pa-d-audit');
+      if (!data) { box.innerHTML = '<p class="text-gray-400">Could not load the history.</p>'; return; }
+      box.innerHTML = paTable(['When', 'Who', 'What', 'Details'], (data.audit || []).map(a => [
+        esc(paTime(a.ts)), esc(a.actor), esc(PA_ACTIONS[a.action] || a.action),
+        `<span class="break-all">${esc(paAuditText(a))}</span>`,
+      ]), 'No changes recorded.');
+    }
+
+    async function paAct(path, body, done) {
+      const data = await paCall(`/api/admin/partners/${encodeURIComponent(paOpen.id)}/${path}`,
+        { method: 'POST', body: JSON.stringify(body) }, 'pa-d-msg');
+      if (!data) return;
+      await paRefreshOpen(false);
+      paMessage('pa-d-msg', done, 'ok');
+      await loadPartners();
+    }
+
+    function paReason(question) {
+      const reason = prompt(question);
+      if (reason === null) return null;
+      if (!reason.trim()) { paMessage('pa-d-msg', 'A reason is required. Nothing was changed.'); return null; }
+      return reason.trim();
+    }
+
+    async function paSuspend() {
+      const reason = paReason('Why are you suspending this partner? Their access stops at once. The reason is kept in the history.');
+      if (reason) await paAct('suspend', { reason }, 'Partner suspended.');
+    }
+
+    async function paResume() {
+      if (confirm('Resume this partner’s access?')) await paAct('resume', {}, 'Partner resumed.');
+    }
+
+    async function paResetCoverage() {
+      const reason = paReason('Why are you resetting coverage? (for example, “agreement renewed”)');
+      if (!reason) return;
+      if (!confirm('Reset coverage? The total and per-standard limits start again from today, so the partner can receive more new data.')) return;
+      await paAct('coverage-reset', { reason }, 'Coverage reset.');
+    }
+
+    async function paRevoke(index) {
+      const key = paOpen?.keys?.[index];
+      if (!key) return;
+      if (!confirm(`Revoke the key ending …${key.last4}${key.label ? ` (${key.label})` : ''}? Software using it stops working at once. This cannot be undone.`)) return;
+      await paAct(`keys/${encodeURIComponent(key.id)}/revoke`, {}, 'Key revoked.');
+    }
+
+    // ── Issue a key ──
+    // The token lives only in the read-only box, and is wiped on close.
+    function paOpenKey() {
+      if (!paOpen?.partner) return;
+      paKeyCopied = false;
+      document.getElementById('pa-k-label').value = '';
+      document.getElementById('pa-k-days').value = '';
+      document.getElementById('pa-k-token').value = '';
+      document.getElementById('pa-k-copied').textContent = '';
+      paMessage('pa-k-msg', '');
+      document.getElementById('pa-k-form').classList.remove('hidden');
+      document.getElementById('pa-k-result').classList.add('hidden');
+      document.getElementById('pa-key-modal').classList.remove('hidden');
+    }
+
+    function paCloseKey() {
+      const token = document.getElementById('pa-k-token');
+      if (token.value && !paKeyCopied && !confirm('Close without copying? The key cannot be shown again.')) return;
+      token.value = '';
+      document.getElementById('pa-key-modal').classList.add('hidden');
+    }
+
+    async function paSubmitKey(ev) {
+      ev.preventDefault();
+      const label = document.getElementById('pa-k-label').value.trim();
+      const days = document.getElementById('pa-k-days').value.trim();
+      const body = {};
+      if (label) body.label = label;
+      if (days) body.expires_in_days = Number(days);
+      const btn = document.getElementById('pa-k-submit');
+      btn.disabled = true;
+      try {
+        const data = await paCall(`/api/admin/partners/${encodeURIComponent(paOpen.id)}/keys`,
+          { method: 'POST', body: JSON.stringify(body) }, 'pa-k-msg');
+        if (data) {
+          document.getElementById('pa-k-token').value = data.token;
+          document.getElementById('pa-k-form').classList.add('hidden');
+          document.getElementById('pa-k-result').classList.remove('hidden');
+          await paRefreshOpen(false);
+          await loadPartners();
+        }
+      } finally {
+        btn.disabled = false;
+      }
+      return false;
+    }
+
+    async function paCopyKey() {
+      const token = document.getElementById('pa-k-token');
+      const note = document.getElementById('pa-k-copied');
+      try {
+        await navigator.clipboard.writeText(token.value);
+        paKeyCopied = true;
+        note.textContent = 'Copied.';
+      } catch {
+        token.select();
+        note.textContent = 'Could not copy automatically. The key is selected: press Ctrl+C (Cmd+C on a Mac).';
+      }
     }
 
     // ── Boot ──────────────────────────────────────────────────────────────

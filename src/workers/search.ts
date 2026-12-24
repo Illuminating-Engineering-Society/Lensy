@@ -2800,7 +2800,7 @@ export function rp1IlluminanceNote(query: string, results: SearchResult[], rp10N
   return `Illuminance recommendations for common applications including office spaces can be found in ${rp10Name || 'ANSI/IES RP-10'}.`;
 }
 
-async function runSingleSearch(rawQuery: string, filters: SearchFilters, limit: number, env: Env, contentTypes: Set<ContentType> = new Set(DEFAULT_CONTENT_TYPES)): Promise<SearchOutput> {
+export async function runSingleSearch(rawQuery: string, filters: SearchFilters, limit: number, env: Env, contentTypes: Set<ContentType> = new Set(DEFAULT_CONTENT_TYPES)): Promise<SearchOutput> {
   const expandedQuery = prepareQueryForEmbedding(rawQuery);
   const includeTables = contentTypes.has('tables');
   const includeBody = contentTypes.has('body');
@@ -3820,7 +3820,7 @@ export function isCurrentStandardMatch(
   return !entry || entry.status !== 'Deprecated';
 }
 
-async function fetchStandardsIndex(db: D1Database): Promise<StandardsIndex> {
+export async function fetchStandardsIndex(db: D1Database): Promise<StandardsIndex> {
   const result = await db.prepare(
     'SELECT id, title, full_designation, status, superseded_by, author, vitrium_doc_id, vitrium_web_url, reference_markers_json FROM standards'
   ).all<StandardRow>();
@@ -4336,7 +4336,7 @@ function comparePublicationOrder(a: SearchResult, b: SearchResult): number {
 
 // ─── D1 Helpers ───────────────────────────────────────────────────────────────
 
-async function fetchApplications(db: D1Database, codes: string[], filters: SearchFilters = {}): Promise<Record<string, ApplicationRow>> {
+export async function fetchApplications(db: D1Database, codes: string[], filters: SearchFilters = {}): Promise<Record<string, ApplicationRow>> {
   if (codes.length === 0) return {};
 
   const placeholders = codes.map(() => '?').join(',');

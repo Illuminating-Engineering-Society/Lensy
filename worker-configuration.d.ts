@@ -11,6 +11,8 @@ interface Env {
 	PDFS: R2Bucket;
 	DB: D1Database;
 	SEARCH_RATE_LIMITER: RateLimit;
+	PARTNER_RATE_LIMITER: RateLimit;
+	PARTNER_AUTH_LIMITER: RateLimit;
 	SEND_EMAIL: SendEmail;
 	VECTORIZE: VectorizeIndex;
 	VECTORIZE_DEPRECATED: VectorizeIndex;

@@ -129,6 +129,30 @@ type = "ratelimit"
 namespace_id = "1001"
 simple = { limit = 60, period = 60 }
 
+# ─── Rate Limiting: /api/partner/v1 ──────────────────────────────────────────
+# Burst shields in front of D1, not the partner quotas: these counts are per
+# Cloudflare location and approximate. The per-partner numbers are enforced
+# atomically in D1 (src/lib/partner-metering.ts), so these may fail open.
+#
+# CHECK BEFORE DEPLOYING: namespace ids are ACCOUNT-wide, and this account runs
+# other Workers. Two bindings with the same id share one count, so make sure no
+# other Worker uses 471001 or 471002.
+#
+# Keyed by API key id: 600/min is above every partner's own per-minute quota.
+[[unsafe.bindings]]
+name = "PARTNER_RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "471001"
+simple = { limit = 600, period = 60 }
+
+# Keyed by client IP, and only consulted when a key is REFUSED: slows guessing
+# without ever touching a partner whose key works.
+[[unsafe.bindings]]
+name = "PARTNER_AUTH_LIMITER"
+type = "ratelimit"
+namespace_id = "471002"
+simple = { limit = 20, period = 60 }
+
 # ─── Environment Variables (non-secret) ──────────────────────────────────────
 [vars]
 VITRIUM_API_URL = "https://api.vitrium.com"
@@ -305,6 +329,28 @@ SURECART_NOTIFY = "on"
 # Secret, set via `wrangler secret put`:
 #   STAFF_COMPS_API_SECRET    its own value (it opens staff notes); the caller
 #                             sends it as a Bearer. Unset → the route 404s.
+
+# ── Partner API (2026-12) ─────────────────────────────────────────────────
+# /api/partner/v1 — credentialed, metered access for select partners: current
+# standards only, with a budget on how much NEW content each partner can draw.
+# Partners and their keys are managed in /admin → Partner API; there is no
+# secret to set here.
+#
+# Ships DARK. Deploy order:
+#   1. npm run db:migrate:remote   (migration 0034 — without it: 503)
+#   2. set PARTNER_API = "on" and deploy
+# Anything other than "on" → every /api/partner route answers 404. That is also
+# the kill switch: it closes the API for all partners at once.
+PARTNER_API = "off"
+# Comma-separated standard ids no partner may receive, whatever their licence
+# says (e.g. a joint standard IES cannot sublicense). Empty = none.
+PARTNER_API_EXCLUDED_STANDARDS = ""
+# Optional, unset on purpose:
+# PARTNER_API_ALERT_EMAIL — staff inbox for warn/critical alerts (a budget used
+#   up, an automatic suspension). Unset = alerts are only listed in /admin.
+#   Never leave a placeholder here: every send would fail.
+# PARTNER_FLOOR_ILLUMINANCE, PARTNER_FLOOR_PASSAGE — minimum relevance (0–1) for
+#   a record to be returned and charged. Unset = 0.55 and 0.45.
 
 # Secrets set via `wrangler secret put`:
 # VITRIUM_API_KEY
