@@ -121,9 +121,24 @@ describe('illuminanceRecordKey', () => {
     ['standard', { standard: 'RP-10-26' }], ['table', { tableRef: 'Table A-2' }], ['level', { sub3: 'Copying' }],
     ['location', { indoorOutdoor: 'Both' }], ['class of play', { classOfPlay: 'II' }],
     ['lux', { horizontal: plane({ lux: 150 }) }], ['uniformity', { horizontal: plane({ uniformity: '2:1' }) }],
-    ['plane', { horizontal: null, vertical: plane() }], ['a value one level over', { sub3: null, sub4: 'Filing' }],
+    ['plane', { horizontal: null, vertical: plane() }],
+    // Everything else the record prints: left out, one of two such rows would silently disappear.
+    ['veiling risk', { veilingRisk: 'H' }], ['category', { horizontal: plane({ category: 'P' }) }],
+    ['height', { horizontal: plane({ heightM: 1.22 }) }], ['height in feet', { horizontal: plane({ heightFt: 4 }) }],
+    ['avg/max/min', { horizontal: plane({ avgMaxMin: 'Minimum' }) }], ['cv', { horizontal: plane({ cv: 0.3 }) }],
+    ['ratio basis', { horizontal: plane({ ratioBasis: 'Max:Min' }) }], ['plane notes', { horizontal: plane({ notes: 'On the floor' }) }],
+    ['footnotes', { footnotes: '2. Other' }], ['application notes', { appNotes: 'Other' }], ['TM-24', { tm24Eligible: false }],
+    ['glare rating', { outdoor: { maxGlareRating: 'G1' } }], ['uplight', { outdoor: { maxUplight: 'U1' } }],
+    ['curfew', { outdoor: { curfewDimming: '50%' } }], ['controls', { outdoor: { controlsRequired: 'Yes' } }],
+    ['spectrum', { outdoor: { spectrumGuidance: '3000 K' } }], ['limit qualifier', { limitRange: { lowerCode: 'a', upperCode: 'b', qualifier: 'avg.' } }],
+    ['a value one level over', { sub3: null, sub4: 'Filing' }],
   ])('changes with the %s', async (_name, over) => {
     expect(await illuminanceRecordKey(app(over))).not.toBe(await illuminanceRecordKey(app()));
+  });
+
+  it('is the same for a row printed twice, whatever the general notes around it', async () => {
+    expect(await illuminanceRecordKey(app({ generalNotes: 'Other table notes', footnotes: ' 1.  A note ' })))
+      .toBe(await illuminanceRecordKey(app()));
   });
 
   it('counts a merged limit pair as two units, under its own key', async () => {
@@ -177,6 +192,21 @@ describe('passageDTO', () => {
     });
     expect(dto.source.citation).toContain('Section 3.2, p. 3.');
     expect(JSON.stringify(dto)).not.toMatch(/S_|chunk/);
+  });
+
+  it('has exactly the contract\'s shape, without empty members', () => {
+    const wire = r => JSON.parse(JSON.stringify(build(r)));
+    expect(wire(passage('Discomfort glare depends on luminance and S_TAIL'))).toEqual({
+      passage_id: 'rec_p', rank: 2, text: 'Discomfort glare', truncated: true, formula_omitted: false,
+      section: '3.2', section_title: 'Glare', section_path: ['3 Quality', '3.2 Glare'],
+      source: {
+        standard_id: 'RP-10-20', designation: 'ANSI/IES RP-10-20', title: 'Recommended Practice: Common Applications',
+        page: 5, page_label: '3', url: 'https://lighting.ies.org/AbC123#page=5',
+        citation: expect.stringContaining('Section 3.2, p. 3.'),
+      },
+    });
+    expect(Object.keys(wire(passage('Glare', { section: null, sectionTitle: null, sectionPath: null })))).toEqual(
+      ['passage_id', 'rank', 'text', 'truncated', 'formula_omitted', 'source']);
   });
 
   it('keys on the whole passage, whatever the snippet length', async () => {

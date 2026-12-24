@@ -1,9 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { makePartnerTestDb } from './partner-test-db';
 import { PRESETS, PARTNER_ERRORS, addDays, utcDay } from './partner-types';
 import { hashKey } from './partner-keys';
 import {
-  MigrationRequiredError, PartnerConflictError, PartnerValidationError, authenticatePartner,
+  MAX_RATE_PER_MINUTE, MigrationRequiredError, PartnerConflictError, PartnerValidationError, authenticatePartner,
   createKey, createPartner, getPartner, getPartnerBySlug, isEntitledStandard, isStandardLicensed,
   listAudit, listKeys, listPartners, lookupStandardLicence, resetCoverage, resolveLicensedStandards,
   resumePartner, revokeKey, suspendPartner, toAdminPartner, touchKeyLastUsed, updatePartner, writeAudit,
@@ -218,6 +219,36 @@ describe('keys', () => {
   });
 });
 
+describe('what staff chose', () => {
+  it('audits every setting of a new partner, and never the salt', async () => {
+    const env = makeEnv();
+    const partner = await createPartner(env, {
+      name: 'P', ipAllowlist: ['198.51.100.0/24'], standardsAllowlist: ['RP-10-20'], collections: ['Roadway'], autoSuspend: false,
+      agreementRef: 'C-1', agreementEnds: '2027-12-31', cacheTtlHours: 12, termsVersion: 'v2', contactEmail: 'x@example.org', notes: 'n',
+    }, STAFF, NOW);
+    const [{ detail }] = await listAudit(env, partner.id);
+    expect(detail).toMatchObject({
+      name: 'P', ip_allowlist: '["198.51.100.0/24"]', standards_allowlist: '["RP-10-20"]', collections: '["Roadway"]', auto_suspend: 0,
+      agreement_ref: 'C-1', agreement_ends: '2027-12-31', cache_ttl_hours: 12, terms_version: 'v2', contact_email: 'x@example.org', notes: 'n',
+    });
+    const [stored] = env.DB.rows('SELECT detail FROM partner_audit');
+    expect(stored.detail).not.toContain(partner.idSalt);
+    expect(stored.detail).not.toMatch(/salt/);
+    const plain = await createPartner(env, { name: 'Q' }, STAFF, NOW);
+    expect((await listAudit(env, plain.id))[0].detail.auto_suspend).toBe(1);
+  });
+
+  it('accepts no per-minute quota above what the burst shield lets through', async () => {
+    const env = makeEnv();
+    const shield = readFileSync(new URL('../../wrangler.toml', import.meta.url), 'utf8')
+      .match(/name = "PARTNER_RATE_LIMITER"[\s\S]*?limit = (\d+)/)[1];
+    expect(MAX_RATE_PER_MINUTE).toBe(Number(shield));
+    expect((await createPartner(env, { name: 'P', ratePerMinute: MAX_RATE_PER_MINUTE }, STAFF, NOW)).ratePerMinute).toBe(600);
+    await expect(createPartner(env, { name: 'Q', ratePerMinute: MAX_RATE_PER_MINUTE + 1 }, STAFF, NOW))
+      .rejects.toBeInstanceOf(PartnerValidationError);
+  });
+});
+
 describe('authenticatePartner', () => {
   it('admits a genuine key with the partner, the key and the licence', async () => {
     const { env, partner, key, token } = await seeded({ PARTNER_API_EXCLUDED_STANDARDS: ' LS-1 ,' });
@@ -265,6 +296,18 @@ describe('authenticatePartner', () => {
     expect(await authenticatePartner(env, request(token), NOW)).toMatchObject({ status: 403, code: 'partner_suspended' });
     await revokeKey(env, partner.id, key.id, STAFF, NOW);
     expect(await authenticatePartner(env, request(token), NOW)).toMatchObject({ status: 401, code: 'invalid_key' });
+  });
+
+  it('refuses from the day after the agreement ends, in UTC', async () => {
+    const midnight = Date.UTC(2027, 0, 16) / 1000; // NOW is within a day or two of any date used here
+    const { env, partner, token } = await seeded();
+    env.DB.rows("UPDATE partners SET agreement_ends = '2027-01-15' WHERE id = ?", partner.id);
+    expect((await authenticatePartner(env, request(token), midnight - 1)).ok).toBe(true);
+    expect(await authenticatePartner(env, request(token), midnight)).toEqual({
+      ok: false, status: 403, code: 'partner_suspended', partnerId: partner.id, message: expect.stringMatching(/agreement .*ended/),
+    });
+    env.DB.rows("UPDATE partners SET agreement_ends = 'soon' WHERE id = ?", partner.id);
+    expect(await authenticatePartner(env, request(token), NOW)).toMatchObject({ code: 'partner_suspended' });
   });
 
   it('fails closed with 503 when D1 is down or the migration is missing', async () => {

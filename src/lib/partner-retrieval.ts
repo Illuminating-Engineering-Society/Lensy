@@ -174,6 +174,20 @@ async function candidate(
 
 // ─── Illuminance ──────────────────────────────────────────────────────────────
 
+/**
+ * A sparse table search falls back to LIKE '%word%', and D1 fails the statement
+ * when that pattern is over 50 bytes — a 503 for one long word. No table holds
+ * such a word, so it still matches nothing when cut short.
+ */
+function withoutOverlongWords(query: string): string {
+  const bytes = new TextEncoder();
+  return query.replace(/\S+/g, word => {
+    let short = word;
+    while (bytes.encode(short.toLowerCase()).length > 48) short = Array.from(short).slice(0, -1).join('');
+    return short;
+  });
+}
+
 export async function searchIlluminance(
   env: Env, ctx: PartnerContext, input: IlluminanceSearchInput, deps: RetrievalDeps = REAL_DEPS,
 ): Promise<SearchResultSet<IlluminanceRecordDTO>> {
@@ -198,7 +212,7 @@ export async function searchIlluminance(
   };
   const query = stripQueryLabel(input.query).trim();
   const { results } = await deps.runSingleSearch(
-    query, filters, zone ? ZONE_POOL_SIZE : POOL_SIZE, searchEnvFor(env, ctx), new Set<ContentType>(['tables']),
+    withoutOverlongWords(query), filters, zone ? ZONE_POOL_SIZE : POOL_SIZE, searchEnvFor(env, ctx), new Set<ContentType>(['tables']),
   );
 
   const floor = floorFor(env, 'illuminance');
@@ -235,11 +249,26 @@ export async function searchIlluminance(
 
 // ─── Passages ─────────────────────────────────────────────────────────────────
 
+const UNIT = '(?:lux|lx|fc|foot[\\s-]*candles?)\\b';
+/** A number with its unit: "300 lx", "300-lux", "30 foot candles", "300 (30) lux (fc)". */
+const ILLUMINANCE_VALUE_RE = new RegExp(`\\d[\\d,.]*[\\s\\-)\\]]*${UNIT}`, 'i');
+const ILLUMINANCE_TERM_RE = new RegExp(`\\b(?:${UNIT}|illuminance\\b)`, 'i');
 /**
- * An illuminance value in prose. Wider than the contract's pattern, never
- * narrower: "300-lux" and "30 foot candles" are the same number.
+ * "16 (1.5)": a table cell holding lux and footcandles, whose units stand in the
+ * column heading. The space tells it from "25(3)", a journal's volume and
+ * issue, which is also printed "; 25 (3)".
  */
-const ILLUMINANCE_VALUE_RE = /\d[\d,.]*[\s-]*(?:lux|lx|fc|foot[\s-]*candles?)\b/i;
+const DUAL_UNIT_PAIR_RE = /(?<![\d,.])(?<!;\s*)\d[\d,.]*\s+\(\s*\d[\d,.]*\s*\)/g;
+/** "300 lx @ 0.76 m": a cell of a criteria table, value and height of the plane. */
+const TABLE_CELL_RE = /\d[\d,.]*\s*(?:lx|lux|fc)\s*@/gi;
+
+const matches = (text: string, pattern: RegExp): number => text.match(pattern)?.length ?? 0;
+
+/** Does the text give an illuminance value? Only partners with that scope may read one. */
+function statesIlluminance(text: string): boolean {
+  const pairs = matches(text, DUAL_UNIT_PAIR_RE);
+  return ILLUMINANCE_VALUE_RE.test(text) || pairs >= 2 || (pairs === 1 && ILLUMINANCE_TERM_RE.test(text));
+}
 
 /** Prose of the standard's own body — not its packaging, tables, notes or bibliography. */
 function isServablePassage(result: SearchResult): boolean {
@@ -249,8 +278,28 @@ function isServablePassage(result: SearchResult): boolean {
     && excerpt?.chunkType === 'text'
     // Empty when the passage was nothing but a formula: nothing to show or charge for.
     && collapseWhitespace(excerpt.text) !== ''
+    // The chunker files a criteria table it did not recognise under 'text'. As a
+    // passage its rows would go out past the illuminance ledger, so this holds
+    // for every partner, whatever their scopes.
+    && matches(excerpt.text, TABLE_CELL_RE) < 2
     && !isProceduralBoilerplate(excerpt.text)
     && !looksLikeFrontMatter(excerpt.text);
+}
+
+/**
+ * The pages, of these results, that hold rows of an illuminance table: whatever
+ * else a table fragment looks like, its text comes from one of them. Keyed
+ * "<standard> <page>".
+ */
+async function tablePages(env: Env, results: readonly SearchResult[]): Promise<ReadonlySet<string>> {
+  const ids = [...new Set(results.map(r => r.application.standard).filter((id): id is string => !!id))];
+  if (ids.length === 0) return new Set();
+  // The ids as one JSON parameter: D1 allows 100 per statement.
+  const { results: rows } = await env.DB.prepare(
+    `SELECT DISTINCT Standard AS standard_id, Page_Number AS page FROM applications
+     WHERE Standard IN (SELECT value FROM json_each(?)) AND +Active = 1 AND Page_Number IS NOT NULL`,
+  ).bind(JSON.stringify(ids)).all<{ standard_id: string; page: number }>();
+  return new Set(rows.map(row => `${row.standard_id} ${row.page}`));
 }
 
 export async function searchPassages(
@@ -273,11 +322,14 @@ export async function searchPassages(
   // Without the illuminance scope, prose is the way around it: judged on the
   // whole passage, so that a value just past the cut also counts.
   const mayShowValues = ctx.partner.scopes.includes('illuminance');
-  const relevant = byRelevance(results.filter(r =>
+  const servable = results.filter(r =>
     isServablePassage(r)
     && r.relevanceScore >= floor
     && (!standardId || r.application.standard === standardId)
-    && (mayShowValues || !ILLUMINANCE_VALUE_RE.test(r.excerpt!.text))));
+    && (mayShowValues || !statesIlluminance(r.excerpt!.text)));
+  const onTablePage = await tablePages(env, servable);
+  const relevant = byRelevance(servable.filter(r =>
+    !onTablePage.has(`${r.application.standard} ${r.excerpt!.pageNumber}`)));
   const rows = await entitledRows(env, ctx, relevant);
 
   const limit = recordLimit(input.limit);
@@ -307,6 +359,18 @@ export async function searchPassages(
   return { ok: true, records };
 }
 
+// ─── Matching names ───────────────────────────────────────────────────────────
+
+/**
+ * One spelling for comparing. Stored text carries the printed quotes and dashes
+ * ("Abbe’s law"), a client types either kind, so both sides go through this.
+ */
+const fold = (text: string | null | undefined): string =>
+  collapseWhitespace(normalizeTypography(text ?? '')).toLowerCase();
+
+/** Same order everywhere, unlike localeCompare. */
+const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 // ─── Definitions ──────────────────────────────────────────────────────────────
 
 /**
@@ -322,20 +386,26 @@ export async function lookupDefinitions(
 ): Promise<DefinitionDTO[]> {
   const catalogueId = catalogueIdFor(DEFINITIONS_STANDARD_ID)!;
   if ([catalogueId, DEFINITIONS_STANDARD_ID].some(id => ctx.excluded.has(id.toLowerCase()))) return [];
-  const term = collapseWhitespace(normalizeTypography(input.term));
+  const term = fold(input.term);
   if (!term) return [];
 
   const [{ results }, ls1] = await Promise.all([
-    // substr, not LIKE: D1 refuses a LIKE pattern over 50 bytes, and a literal
-    // comparison has no wildcards for a caller to put in.
-    env.DB.prepare(
-      `SELECT term, clause, text, source_url FROM definitions
-       WHERE substr(LOWER(term), 1, LENGTH(?1)) = LOWER(?1)
-       ORDER BY LOWER(term) <> LOWER(?1), LENGTH(term), term, slug LIMIT ?2`,
-    ).bind(term, recordLimit(input.limit)).all<DefinitionRow>(),
+    // Matched below, not in SQL, whose LOWER leaves accented capitals alone. The
+    // glossary is about a thousand short rows, so only the keys are read here.
+    env.DB.prepare('SELECT slug, term FROM definitions').all<{ slug: string; term: string }>(),
     env.DB.prepare(`SELECT ${SOURCE_COLUMNS} FROM standards WHERE id = ?`).bind(catalogueId).first<StandardSourceRow>(),
   ]);
-  return results.map(row => definitionDTO(row, ls1));
+  const found = results.map(row => ({ ...row, key: fold(row.term) }))
+    .filter(row => row.key.startsWith(term))
+    .sort((a, b) => a.key.length - b.key.length || compareText(a.term, b.term) || compareText(a.slug, b.slug))
+    .slice(0, recordLimit(input.limit));
+  if (found.length === 0) return [];
+
+  const { results: rows } = await env.DB.prepare(
+    `SELECT slug, term, clause, text, source_url FROM definitions WHERE slug IN (${found.map(() => '?').join(', ')})`,
+  ).bind(...found.map(row => row.slug)).all<DefinitionRow & { slug: string }>();
+  const bySlug = new Map(rows.map(row => [row.slug, row]));
+  return found.flatMap(({ slug }) => (bySlug.has(slug) ? [definitionDTO(bySlug.get(slug)!, ls1)] : []));
 }
 
 // ─── Catalogue ────────────────────────────────────────────────────────────────
@@ -381,23 +451,22 @@ export async function listStandards(
     after = id;
   }
   const limit = Number.isFinite(input.limit) ? Math.min(MAX_PAGE_SIZE, Math.max(1, Math.floor(input.limit))) : 25;
-  const q = collapseWhitespace(normalizeTypography(input.q ?? ''));
+  const q = fold(input.q);
   const collection = collapseWhitespace(input.collection).toLowerCase();
 
-  // Licence and collection are decided below, not in SQL: one rule for
+  // Licence, collection and q are decided below, not in SQL: one rule for
   // two-name collections, and no 100-parameter ceiling. The whole Active
   // catalogue is ~130 rows. Hence no LIMIT either — it would count rows that
-  // are about to be dropped. instr, not LIKE: D1 refuses a LIKE pattern over 50
-  // bytes, and "%" in a literal search is just a percent sign.
+  // are about to be dropped.
   const { results } = await env.DB.prepare(
     `SELECT ${LIST_COLUMNS} FROM standards
-     WHERE status = 'Active' AND id > ?1
-       AND (?2 = '' OR instr(LOWER(id), LOWER(?2)) > 0 OR instr(LOWER(title), LOWER(?2)) > 0
-         OR instr(LOWER(full_designation), LOWER(?2)) > 0)
+     WHERE status = 'Active' AND id > ?
      ORDER BY id`,
-  ).bind(after, q).all<StandardCatalogRow>();
+  ).bind(after).all<StandardCatalogRow>();
 
-  const visible = results.filter(row => isEntitledStandard(ctx, row) && (!collection
+  const visible = results.filter(row => isEntitledStandard(ctx, row)
+    && (!q || [row.id, row.title, row.full_designation].some(text => fold(text).includes(q)))
+    && (!collection
     || collapseWhitespace(row.collection).toLowerCase() === collection
     || collectionNames(row.collection).some(name => name.toLowerCase() === collection)));
   const page = visible.slice(0, limit);

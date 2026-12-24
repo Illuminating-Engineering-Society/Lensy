@@ -185,13 +185,13 @@ describe('monitoring', () => {
     });
     const p = await create(env, { agreementRef: 'AG-7' });
     env.DB.insert('partner_usage_daily', {
-      partner_id: p.id, day: TODAY, endpoint: 'POST /illuminance/search', requests: 5, errors: 1, results: 6, new_units: 3, withheld: 2,
+      partner_id: p.id, day: TODAY, endpoint: 'POST /illuminance/search', requests: 5, errors: 1, results: 6, new_records: 2, new_units: 3, withheld: 2,
     });
     env.DB.insert('partner_usage_daily', { partner_id: p.id, day: '2026-12-01', endpoint: 'GET /me', requests: 2 });
     env.DB.insert('partner_usage_standard_daily', {
-      partner_id: p.id, day: TODAY, standard_id: 'RP-1-20', kind: 'illuminance', returns: 6, new_units: 3,
+      partner_id: p.id, day: TODAY, standard_id: 'RP-1-20', kind: 'illuminance', returns: 6, new_records: 2, new_units: 3,
     });
-    disclose(env, p.id, { record_key: 'k1', units: 2 });
+    disclose(env, p.id, { record_key: 'k1', units: 2 }); // a limit pair: 2 records, 3 units in all
     disclose(env, p.id, { record_key: 'k2' });
     env.DB.insert('partner_requests', {
       id: 'req_1', ts: NOW - 60, day: TODAY, partner_id: p.id, key_id: 'k', endpoint: 'GET /me', method: 'GET',
@@ -212,11 +212,20 @@ describe('monitoring', () => {
     });
   });
 
+  it('finds each last call by index, not by reading the request log', async () => {
+    const { env } = await seeded();
+    env.DB.queries.length = 0;
+    await call(env, '');
+    const { sql, params } = env.DB.queries.find(q => /MAX\(ts\)/.test(q.sql));
+    const plan = env.DB.rows(`EXPLAIN QUERY PLAN ${sql}`, ...params).map(p => p.detail).join('\n');
+    expect(plan).toMatch(/idx_partner_requests_partner_ts \(partner_id=\?\)/);
+  });
+
   it('returns usage, the request log and coverage', async () => {
     const { env, p } = await seeded();
     const usage = (await call(env, `/${p.id}/usage?days=7`)).data;
     expect(usage.days).toHaveLength(1);
-    expect(usage.by_standard).toEqual([{ standard_id: 'RP-1-20', kind: 'illuminance', returns: 6, new_records: 3 }]);
+    expect(usage.by_standard).toEqual([{ standard_id: 'RP-1-20', kind: 'illuminance', returns: 6, new_records: 2 }]);
     const requests = (await call(env, `/${p.id}/requests?limit=9999`)).data.requests;
     expect(requests[0].filters).toEqual({ standard_id: 'RP-1-20' });
     expect(env.DB.queries.at(-1).params.at(-1)).toBe(200);

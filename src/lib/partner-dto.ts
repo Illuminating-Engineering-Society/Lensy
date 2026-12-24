@@ -225,6 +225,12 @@ export function hasPrintedValue(app: FormattedApplication, units: IlluminanceUni
  * again. Every member keeps its slot when empty, so two rows cannot collide by
  * shifting a value from one member into the next. `units` is not part of it —
  * asking for the same row in footcandles discloses nothing new.
+ *
+ * Every row-specific member the DTO prints has to be here: two rows that differ
+ * only in one left out would share a key, and the second would be dropped from
+ * the answer without a word. Left out on purpose: generalNotes, which belong to
+ * the table, not the row. Adding or reordering a member charges every partner
+ * again for everything they hold.
  */
 export async function illuminanceRecordKey(app: FormattedApplication): Promise<string> {
   const planes = PLANES.flatMap(name => {
@@ -239,6 +245,14 @@ export async function illuminanceRecordKey(app: FormattedApplication): Promise<s
     // their values would be one record and the second would silently disappear.
     app.classOfPlay,
     ...planes,
+    ...PLANES.flatMap(name => {
+      const p = app[name];
+      return [p?.category, p?.heightM, p?.heightFt, p?.avgMaxMin, p?.cv, p?.ratioBasis, p?.notes];
+    }),
+    app.veilingRisk, app.limitRange?.qualifier, app.tm24Eligible === true, app.tm24Notes,
+    app.outdoor?.curfewDimming, app.outdoor?.maxGlareRating, app.outdoor?.maxUplight,
+    app.outdoor?.spectrumGuidance, app.outdoor?.controlsRequired,
+    app.footnotes, app.appNotes,
   ].map(collapseWhitespace).join('\0'));
 }
 

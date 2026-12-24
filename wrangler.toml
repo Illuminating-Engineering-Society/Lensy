@@ -138,7 +138,8 @@ simple = { limit = 60, period = 60 }
 # other Workers. Two bindings with the same id share one count, so make sure no
 # other Worker uses 471001 or 471002.
 #
-# Keyed by API key id: 600/min is above every partner's own per-minute quota.
+# Keyed by API key id. 600/min is also the highest per-minute quota a partner can
+# be given (MAX_RATE_PER_MINUTE in src/lib/partner-store.ts): change both together.
 [[unsafe.bindings]]
 name = "PARTNER_RATE_LIMITER"
 type = "ratelimit"
@@ -146,7 +147,9 @@ namespace_id = "471001"
 simple = { limit = 600, period = 60 }
 
 # Keyed by client IP, and only consulted when a key is REFUSED: slows guessing
-# without ever touching a partner whose key works.
+# without ever touching a partner whose key works. Once it trips, only a sample of
+# the refusals is written to D1. It does not stop a flood that changes address with
+# every request: that takes a Cloudflare rate limiting rule on /api/partner/*.
 [[unsafe.bindings]]
 name = "PARTNER_AUTH_LIMITER"
 type = "ratelimit"
@@ -341,6 +344,8 @@ SURECART_NOTIFY = "on"
 #   2. set PARTNER_API = "on" and deploy
 # Anything other than "on" → every /api/partner route answers 404. That is also
 # the kill switch: it closes the API for all partners at once.
+# In production it answers only on LENSY_CANONICAL_HOST and the staging host;
+# *.workers.dev and every other hostname get a 404.
 PARTNER_API = "off"
 # Comma-separated standard ids no partner may receive, whatever their licence
 # says (e.g. a joint standard IES cannot sublicense). Empty = none.

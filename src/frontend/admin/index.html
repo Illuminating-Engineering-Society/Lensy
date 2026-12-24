@@ -3297,7 +3297,7 @@
     // [field, label, explanation, may be unlimited]
     const PA_LIMIT_GROUPS = [
       ['How fast', 'How many requests the partner’s software may send.', [
-        ['ratePerMinute', 'Requests per minute', 'The most requests answered in any one minute.', false],
+        ['ratePerMinute', 'Requests per minute', 'The most requests answered in any one minute (at most 600).', false],
         ['dailyRequests', 'Requests per day', 'The most requests answered in one day.', false],
         ['monthlyRequests', 'Requests per month', 'The most requests answered in one calendar month.', false],
       ]],
@@ -3338,7 +3338,7 @@
     ];
     const PA_AGREEMENT_FIELDS = [
       ['agreementRef', 'Agreement reference', 'Contract number or file name, printed on the monthly statement.', 'text'],
-      ['agreementEnds', 'Agreement ends', 'For your records only: access does NOT stop by itself on this date.', 'date'],
+      ['agreementEnds', 'Agreement ends', 'The last day of access (UTC). From the next day the partner’s keys are refused until you change this date. Blank = no end date.', 'date'],
       ['termsVersion', 'Terms version', 'Which version of the API terms this partner accepted.', 'text'],
       ['cacheTtlHours', 'Partner may store answers for (hours)', 'How long their software may keep a copy (0 to 720).', 'number'],
       ['notes', 'Staff notes', 'Never shown to the partner.', 'area'],
@@ -3375,14 +3375,15 @@
     }
 
     // One place for "did that work": business errors and a dropped connection
-    // both become a sentence in the box the caller names.
+    // both become a sentence in the box the caller names (or handed to its function).
     async function paCall(path, options, msgId) {
+      const say = text => (typeof msgId === 'function' ? msgId(text) : paMessage(msgId, text));
       try {
         const { status, data } = await api(path, options);
         if (status < 400) return data;
-        paMessage(msgId, data.error || `That did not work (error ${status}).`);
+        say(data.error || `That did not work (error ${status}).`);
       } catch (err) {
-        if (err.message !== 'session_lost') paMessage(msgId, 'Could not reach the server. Please try again.');
+        if (err.message !== 'session_lost') say('Could not reach the server. Please try again.');
       }
       return null;
     }
@@ -3573,7 +3574,7 @@
           <div>
             <label class="block text-xs font-medium text-gray-600 mb-1" for="pa-e-${field}">${label}</label>
             <div class="flex items-center gap-2">
-              <input id="pa-e-${field}" type="number" min="0" value="${esc(state[field])}" class="${PA_INPUT}">
+              <input id="pa-e-${field}" type="number" min="0"${field === 'ratePerMinute' ? ' max="600"' : ''} value="${esc(state[field])}" class="${PA_INPUT}">
               ${unlimitable ? `<label class="inline-flex items-center gap-1 text-xs text-gray-600 whitespace-nowrap">
                 <input type="checkbox" id="pa-e-${field}_none"${state[`${field}_none`] ? ' checked' : ''}> No limit</label>` : ''}
             </div>
@@ -3597,7 +3598,8 @@
         <label class="flex items-center gap-2 cursor-pointer">
           <input type="checkbox" id="pa-e-autoSuspend" class="rounded border-gray-300"${p.autoSuspend ? ' checked' : ''}>
           <span>Suspend automatically if usage looks like copying <span class="text-xs text-gray-500">(recommended)</span></span>
-        </label>`;
+        </label>
+        <p class="text-xs text-gray-400 mt-1">Happens when the partner takes 80% or more of the new illuminance values allowed per day, three days running. Reaching the share of one standard only raises an alert.</p>`;
       return state;
     }
 
@@ -3913,8 +3915,14 @@
 
     // ── Issue a key ──
     // The token lives only in the read-only box, and is wiped on close.
+    // Goes up whenever the dialog opens or closes, so that an answer arriving
+    // late cannot put one partner's key in another partner's dialog.
+    let paKeySeq = 0;
+
     function paOpenKey() {
       if (!paOpen?.partner) return;
+      paKeySeq++;
+      document.getElementById('pa-k-submit').disabled = false;
       paKeyCopied = false;
       document.getElementById('pa-k-label').value = '';
       document.getElementById('pa-k-days').value = '';
@@ -3929,6 +3937,7 @@
     function paCloseKey() {
       const token = document.getElementById('pa-k-token');
       if (token.value && !paKeyCopied && !confirm('Close without copying? The key cannot be shown again.')) return;
+      paKeySeq++;
       token.value = '';
       document.getElementById('pa-key-modal').classList.add('hidden');
     }
@@ -3942,10 +3951,18 @@
       if (days) body.expires_in_days = Number(days);
       const btn = document.getElementById('pa-k-submit');
       btn.disabled = true;
+      const seq = paKeySeq;
+      const which = `key for ${paOpen.partner?.name ?? 'a partner'}${label ? ` (${label})` : ''}`;
       try {
         const data = await paCall(`/api/admin/partners/${encodeURIComponent(paOpen.id)}/keys`,
-          { method: 'POST', body: JSON.stringify(body) }, 'pa-k-msg');
-        if (data) {
+          { method: 'POST', body: JSON.stringify(body) },
+          text => (seq === paKeySeq ? paMessage('pa-k-msg', text) : alert(`New ${which}: ${text}`)));
+        if (data && seq !== paKeySeq) {
+          alert(`A new ${which} was created after its window was closed, so nobody has seen it. `
+            + `Revoke the key ending …${data.key?.last4 ?? '?'} and issue another.`);
+          if (paOpen) await paRefreshOpen(false);
+          await loadPartners();
+        } else if (data) {
           document.getElementById('pa-k-token').value = data.token;
           document.getElementById('pa-k-form').classList.add('hidden');
           document.getElementById('pa-k-result').classList.remove('hidden');
@@ -3953,7 +3970,7 @@
           await loadPartners();
         }
       } finally {
-        btn.disabled = false;
+        if (seq === paKeySeq) btn.disabled = false;
       }
       return false;
     }

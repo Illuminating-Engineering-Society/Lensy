@@ -19,7 +19,7 @@ import {
   addDays, utcDay, utcMonth, withPartnerTables,
 } from './partner-types';
 import type {
-  BudgetReason, BudgetStatus, BudgetWindow, CounterSnapshot, DisclosureCandidate, DisclosureKind,
+  BudgetReason, BudgetRefusal, BudgetStatus, BudgetWindow, CounterSnapshot, DisclosureCandidate, DisclosureKind,
   KindBudgetStatus, Partner, PartnerErrorCode, PartnerMeteringModule, QuotaResult, QuotaWindow,
   RequestLogEntry, ReservationResult, UsageDTO,
 } from './partner-types';
@@ -184,16 +184,17 @@ function statusStatements(
         SUM(CASE WHEN first_seen_day >= ?3 THEN units ELSE 0 END) AS rolling,
         SUM(CASE WHEN first_seen_day >= ?4 THEN units ELSE 0 END) AS coverage
       FROM partner_disclosures
-      WHERE partner_id = ?1 AND first_seen_day >= MIN(?3, ?4)
+      WHERE partner_id = ?1 AND first_seen_day >= MIN(?3, ?4) AND first_seen_day <= ?2
       GROUP BY kind, standard_id
     `).bind(partner.id, day, rollingStart(day), partner.coverageSince),
     env.DB.prepare(`
       SELECT kind, SUM(returns) AS returned FROM partner_usage_standard_daily
       WHERE partner_id = ? AND day = ? GROUP BY kind
     `).bind(partner.id, day),
+    // "+Active": otherwise SQLite picks the index on Active and reads the whole table.
     env.DB.prepare(`
       SELECT Standard AS standard_id, COUNT(*) AS n FROM applications
-      WHERE Active = 1 AND (Standard IN (
+      WHERE +Active = 1 AND (Standard IN (
         SELECT standard_id FROM partner_disclosures
         WHERE partner_id = ? AND kind = 'illuminance' AND first_seen_day >= ?
       )${listed})
@@ -250,6 +251,24 @@ export async function getBudgetStatus(env: Env, partner: Partner, now: number): 
 }
 
 /**
+ * What one UTC day did to the budgets, for the daily check: the crossings of a
+ * past day, rather than "is full now", which would be news again every day.
+ */
+export async function getDayBudgets(
+  env: Env, partner: Partner, day: string,
+): Promise<{ before: BudgetStatus; after: BudgetStatus }> {
+  const rows = statusRows(await withPartnerTables(() => env.DB.batch(statusStatements(env, partner, day))));
+  const inCoverage = day >= partner.coverageSince;
+  const before = rows.ledger.map(row => ({
+    ...row,
+    daily: 0,
+    rolling: row.rolling - row.daily,
+    coverage: row.coverage - (inCoverage ? row.daily : 0),
+  }));
+  return { before: buildStatus(partner, day, { ...rows, ledger: before }), after: buildStatus(partner, day, rows) };
+}
+
+/**
  * One record. It is written if the partner already has it, or if all four
  * budgets have room for its units; otherwise nothing is written and nothing is
  * returned, which is how the caller learns it is withheld.
@@ -257,6 +276,9 @@ export async function getBudgetStatus(env: Env, partner: Partner, now: number): 
  * hits is 1 only on the row's first insert, so RETURNING hits tells a newly
  * charged record from a repeat. first_seen_day never moves: a repeat is free,
  * for good, and is never charged to a later day.
+ *
+ * INDEXED BY: left to itself SQLite sums over the partner's whole ledger, which
+ * is never pruned, instead of over the days that count.
  */
 const RESERVE_SQL = `
   INSERT INTO partner_disclosures
@@ -267,10 +289,10 @@ const RESERVE_SQL = `
     )
     OR (
       (?9 IS NULL OR ?6 + (
-        SELECT COALESCE(SUM(units), 0) FROM partner_disclosures
+        SELECT COALESCE(SUM(units), 0) FROM partner_disclosures INDEXED BY idx_partner_disclosures_day
         WHERE partner_id = ?1 AND kind = ?2 AND first_seen_day = ?8) <= ?9)
       AND (?10 IS NULL OR ?6 + (
-        SELECT COALESCE(SUM(units), 0) FROM partner_disclosures
+        SELECT COALESCE(SUM(units), 0) FROM partner_disclosures INDEXED BY idx_partner_disclosures_day
         WHERE partner_id = ?1 AND kind = ?2 AND first_seen_day >= ?11) <= ?10)
       AND (?12 IS NULL OR ?6 + (
         SELECT COALESCE(SUM(units), 0) FROM partner_disclosures
@@ -302,7 +324,7 @@ export async function reserveDisclosures(
   if (unique.length === 0) {
     const status = await getBudgetStatus(env, partner, now);
     return {
-      allowed: new Set(), newKeys: new Set(), newUnits: 0, withheld: new Set(), reason: null,
+      allowed: new Set(), newKeys: new Set(), newUnits: 0, withheld: new Set(), reason: null, refusals: [],
       before: status, after: status,
     };
   }
@@ -317,7 +339,7 @@ export async function reserveDisclosures(
       ? new Map<string, number>()
       : countsByStandard((await env.DB.prepare(`
           SELECT Standard AS standard_id, COUNT(*) AS n FROM applications
-          WHERE Active = 1 AND Standard IN (${illuminated.map(() => '?').join(', ')}) GROUP BY Standard
+          WHERE +Active = 1 AND Standard IN (${illuminated.map(() => '?').join(', ')}) GROUP BY Standard
         `).bind(...illuminated).all<StandardCount>()).results);
 
     const planned = unique.map(candidate => ({
@@ -346,6 +368,7 @@ export async function reserveDisclosures(
     const withheld = new Set<string>();
     let newUnits = 0;
     let reason: BudgetReason | null = null;
+    const refusals = new Map<string, BudgetRefusal>();
 
     planned.forEach(({ candidate: c, caps, standardCap }, i) => {
       const written = results[STATUS_STATEMENTS + i].results[0] as { hits: number } | undefined;
@@ -366,21 +389,26 @@ export async function reserveDisclosures(
       }
 
       withheld.add(c.recordKey);
-      // One reason per response: that of the best-ranked withheld record and,
-      // if several budgets refuse it, the one that lasts longest — "daily"
-      // would promise that tomorrow helps.
-      if (reason) return;
       const own = ledger.filter(r => r.kind === c.kind);
       const full = (cap: number | null, used: number) => cap !== null && used + c.units > cap;
       const sum = (column: 'rolling' | 'coverage', of = own) => of.reduce((n, r) => n + r[column], 0);
-      if (full(caps.coverage, sum('coverage'))) reason = 'coverage';
-      else if (full(standardCap, sum('coverage', own.filter(r => r.standard_id === c.standardId)))) reason = 'per_standard';
-      else if (full(caps.rolling30d, sum('rolling'))) reason = 'rolling_30d';
-      else reason = 'daily';
+      // Longest-lasting first.
+      const refusedBy: BudgetReason[] = [];
+      if (full(caps.coverage, sum('coverage'))) refusedBy.push('coverage');
+      if (full(standardCap, sum('coverage', own.filter(r => r.standard_id === c.standardId)))) refusedBy.push('per_standard');
+      if (full(caps.rolling30d, sum('rolling'))) refusedBy.push('rolling_30d');
+      if (full(caps.daily, own.reduce((n, r) => n + r.daily, 0))) refusedBy.push('daily');
+      for (const budget of refusedBy) {
+        refusals.set(`${c.kind}:${budget}:${c.standardId}`, { kind: c.kind, budget, standardId: c.standardId });
+      }
+      // One reason per response: that of the best-ranked withheld record and,
+      // if several budgets refuse it, the one that lasts longest — "daily"
+      // would promise that tomorrow helps.
+      reason ??= refusedBy[0] ?? 'daily';
     });
 
     const after = buildStatus(partner, day, { ...rows, ledger });
-    return { allowed, newKeys, newUnits, withheld, reason, before, after };
+    return { allowed, newKeys, newUnits, withheld, reason, refusals: [...refusals.values()], before, after };
   });
 }
 
@@ -402,17 +430,19 @@ function filtersJson(filters: Record<string, unknown> | null): string | null {
   return json.length > MAX_FILTERS_CHARS ? '{"truncated":true}' : json;
 }
 
-interface UsageDelta { requests: number; errors: number; results: number; newUnits: number; withheld: number }
+interface UsageDelta {
+  requests: number; errors: number; results: number; newRecords: number; newUnits: number; withheld: number;
+}
 
 function dailyUpsert(env: Env, partnerId: string, day: string, endpoint: string, d: UsageDelta): D1PreparedStatement {
   return env.DB.prepare(`
-    INSERT INTO partner_usage_daily (partner_id, day, endpoint, requests, errors, results, new_units, withheld)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO partner_usage_daily (partner_id, day, endpoint, requests, errors, results, new_records, new_units, withheld)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (partner_id, day, endpoint) DO UPDATE SET
       requests = requests + excluded.requests, errors = errors + excluded.errors,
-      results = results + excluded.results, new_units = new_units + excluded.new_units,
-      withheld = withheld + excluded.withheld
-  `).bind(partnerId, day, endpoint, d.requests, d.errors, d.results, d.newUnits, d.withheld);
+      results = results + excluded.results, new_records = new_records + excluded.new_records,
+      new_units = new_units + excluded.new_units, withheld = withheld + excluded.withheld
+  `).bind(partnerId, day, endpoint, d.requests, d.errors, d.results, d.newRecords, d.newUnits, d.withheld);
 }
 
 /**
@@ -437,14 +467,15 @@ export async function logRequest(env: Env, entry: RequestLogEntry): Promise<void
       ),
       dailyUpsert(env, entry.partnerId, day, entry.endpoint, {
         requests: 1, errors: entry.status >= 400 ? 1 : 0,
-        results: entry.results, newUnits: entry.newUnits, withheld: entry.withheld,
+        results: entry.results, newRecords: entry.newRecords, newUnits: entry.newUnits, withheld: entry.withheld,
       }),
       ...entry.perStandard.map(s => env.DB.prepare(`
-        INSERT INTO partner_usage_standard_daily (partner_id, day, standard_id, kind, returns, new_units)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO partner_usage_standard_daily (partner_id, day, standard_id, kind, returns, new_records, new_units)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (partner_id, day, standard_id, kind) DO UPDATE SET
-          returns = returns + excluded.returns, new_units = new_units + excluded.new_units
-      `).bind(entry.partnerId, day, s.standardId, s.kind, s.returns, s.newUnits)),
+          returns = returns + excluded.returns, new_records = new_records + excluded.new_records,
+          new_units = new_units + excluded.new_units
+      `).bind(entry.partnerId, day, s.standardId, s.kind, s.returns, s.newRecords, s.newUnits)),
     ]);
   } catch (err) {
     console.error('partner_log_error', {
@@ -456,13 +487,14 @@ export async function logRequest(env: Env, entry: RequestLogEntry): Promise<void
 /**
  * A request refused before the quota was spent. Rollup only, one row per
  * partner, day and code, so a flood of bad keys cannot fill the database.
+ * `count`: how many refusals this one write stands for, when the caller samples.
  */
 export async function recordRejected(
-  env: Env, partnerIdOrDash: string, endpoint: string, errorCode: PartnerErrorCode, now: number,
+  env: Env, partnerIdOrDash: string, endpoint: string, errorCode: PartnerErrorCode, now: number, count = 1,
 ): Promise<void> {
   try {
     await dailyUpsert(env, partnerIdOrDash, utcDay(now), `${REJECTED_ENDPOINT_PREFIX}${errorCode}`, {
-      requests: 0, errors: 1, results: 0, newUnits: 0, withheld: 0,
+      requests: 0, errors: count, results: 0, newRecords: 0, newUnits: 0, withheld: 0,
     }).run();
   } catch (err) {
     console.error('partner_rejected_log_error', {
@@ -476,7 +508,7 @@ export async function readUsage(env: Env, partnerId: string, days: number, now: 
   const today = utcDay(now);
   const from = addDays(today, 1 - Math.max(1, Math.floor(days)));
   const totals = `SUM(requests) AS requests, SUM(errors) AS errors, SUM(results) AS results,
-    SUM(new_units) AS new_records, SUM(withheld) AS withheld
+    SUM(new_records) AS new_records, SUM(withheld) AS withheld
     FROM partner_usage_daily WHERE partner_id = ? AND day BETWEEN ? AND ?`;
   const [byDay, byEndpoint] = await withPartnerTables(() => env.DB.batch<unknown>([
     env.DB.prepare(`SELECT day, ${totals} GROUP BY day ORDER BY day DESC`).bind(partnerId, from, today),
@@ -523,7 +555,7 @@ export async function purgeOldRequests(env: Env, now: number): Promise<{ request
 
 // Fails the typecheck when a signature drifts from what the other modules expect.
 const _contract: PartnerMeteringModule = {
-  consumeRequest, reserveDisclosures, getBudgetStatus, logRequest, recordRejected, readUsage, readCounters,
+  consumeRequest, reserveDisclosures, getBudgetStatus, getDayBudgets, logRequest, recordRejected, readUsage, readCounters,
   purgeOldRequests,
 };
 void _contract;

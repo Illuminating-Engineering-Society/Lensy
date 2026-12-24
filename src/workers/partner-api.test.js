@@ -51,6 +51,7 @@ async function setup({ vars = {}, partner: input = {}, results = [] } = {}) {
   const state = { results, now: NOW };
   const deps = {
     clock: () => state.now * 1000,
+    random: () => 0, // the flood sampling writes every refusal
     retrieval: { runSingleSearch: vi.fn(async () => ({ results: state.results })) },
   };
   const call = async (path, { method = 'GET', headers = {}, body, auth = `Bearer ${token}`, base = BASE } = {}) => {
@@ -115,7 +116,23 @@ describe('the door', () => {
     env.DB.queries.length = 0;
     expect(errorOf(await call('/me', { base: 'http://lens.ies.org/api/partner/v1' }))).toEqual([400, 'invalid_request']);
     expect(env.DB.queries).toEqual([]);
-    expect((await call('/me', { base: 'http://localhost/api/partner/v1' })).status).toBe(200);
+  });
+
+  it.each([
+    ['lens.ies.org', 'lens.ies.org', 200], ['LENS.ies.org:443', 'lens.ies.org', 200],
+    ['lens-staging.ies.org', 'lens.ies.org', 200], ['lensy-staging.ies.org', undefined, 200],
+    ['lensy.example.workers.dev', 'lens.ies.org', 404], ['lens.ies.org.evil.example', 'lens.ies.org', 404],
+    ['localhost', 'lens.ies.org', 404], ['127.0.0.1', undefined, 404], ['lens.ies.org', undefined, 404],
+  ])('in production answers %s (canonical host %j) with %i', async (host, canonical, status) => {
+    const { call, env } = await setup({ vars: { LENSY_CANONICAL_HOST: canonical } });
+    env.DB.queries.length = 0;
+    expect((await call('/me', { base: `https://${host}/api/partner/v1` })).status).toBe(status);
+    if (status === 404) expect(env.DB.queries).toEqual([]);
+  });
+
+  it.each(['development', undefined])('answers localhost, over http, when ENVIRONMENT is %j', async (ENVIRONMENT) => {
+    const { call } = await setup({ vars: { ENVIRONMENT } });
+    expect((await call('/me', { base: 'http://localhost:8787/api/partner/v1' })).status).toBe(200);
   });
 
   it.each(['', '/', '/nope', '/me/', '/standards/A/B', '/standards/', '/illuminance', '/../v2/me'])('404 for %j', async (path) => {
@@ -178,6 +195,24 @@ describe('credentials', () => {
     expect(errorOf(await call('/me', { headers: { 'CF-Connecting-IP': '198.51.100.7' } }))).toEqual([403, 'partner_suspended']);
   });
 
+  it('refuses every address but the listed ones, an unknown one included', async () => {
+    const { env, token, deps, ctx, pending } = await setup({ partner: { ipAllowlist: ['198.51.100.0/24'] } });
+    const request = new Request(`${BASE}/me`, { headers: { Authorization: `Bearer ${token}` } }); // no CF-Connecting-IP
+    const response = await handlePartnerApi(request, env, ctx, new URL(request.url), deps);
+    await Promise.all(pending);
+    expect([response.status, (await response.json()).error.code]).toEqual([403, 'ip_not_allowed']);
+  });
+
+  it('stops working the day after the agreement ends, and says why', async () => {
+    const { call, state } = await setup({ partner: { agreementEnds: '2027-01-15' } });
+    expect((await call('/me')).status).toBe(200);
+    state.now = Date.UTC(2027, 0, 16) / 1000;
+    const r = await call('/me');
+    expect(errorOf(r)).toEqual([403, 'partner_suspended']);
+    expect(r.json.error.message).toMatch(/agreement .*ended/);
+    expectSealed(r);
+  });
+
   it('slows down guessing by address, and only guessing', async () => {
     const limit = vi.fn(async () => ({ success: false }));
     const { env, call } = await setup({ vars: { PARTNER_AUTH_LIMITER: { limit } } });
@@ -187,7 +222,30 @@ describe('credentials', () => {
     expect(errorOf(r)).toEqual([429, 'rate_limited']);
     expect(r.headers.get('retry-after')).toBe('60');
     expect(limit).toHaveBeenCalledWith({ key: IP });
-    expect(env.DB.rows("SELECT endpoint FROM partner_usage_daily WHERE partner_id = '-'")).toEqual([{ endpoint: 'rejected:invalid_key' }]);
+    expect(env.DB.rows("SELECT endpoint, errors FROM partner_usage_daily WHERE partner_id = '-'"))
+      .toEqual([{ endpoint: 'rejected:invalid_key', errors: 20 }]);
+  });
+
+  it.each([
+    ['PARTNER_AUTH_LIMITER', { auth: 'Bearer x' }, 'rejected:invalid_key'], ['PARTNER_RATE_LIMITER', {}, 'rejected:rate_limited'],
+  ])('writes one refusal in twenty once %s has tripped, counting for all of them', async (name, opts, endpoint) => {
+    let success = true;
+    const { env, call, deps } = await setup({ vars: { [name]: { limit: async () => ({ success }) } } });
+    const refusals = () => env.DB.rows("SELECT endpoint, errors FROM partner_usage_daily WHERE endpoint LIKE 'rejected:%'");
+    if (opts.auth) {
+      await call('/me', opts);
+      expect(refusals()).toEqual([{ endpoint, errors: 1 }]);
+    }
+    success = false;
+    const before = refusals();
+    for (let i = 1; i < 20; i++) {
+      deps.random = () => i / 20;
+      expect(errorOf(await call('/me', opts))).toEqual([429, 'rate_limited']);
+    }
+    expect(refusals()).toEqual(before);
+    deps.random = () => 0.049;
+    await call('/me', opts);
+    expect(refusals()).toEqual([{ endpoint, errors: 20 + (before[0]?.errors ?? 0) }]);
   });
 
   it('notes when the key was last used', async () => {
@@ -368,20 +426,64 @@ describe('disclosure budgets', () => {
     expect(env.DB.rows('SELECT kind FROM partner_alerts').map(a => a.kind)).toContain('budget_100:illuminance');
   });
 
-  it('suspends a partner who reaches a per-standard cap, and refuses the very next request', async () => {
+  it('withholds at a per-standard cap and alerts staff, without suspending', async () => {
     const { env, call, post, partner, state } = await setup({ partner: { illumPerStandardPct: 0 } }); // floor: 10 units
     for (const batch of [0, 5]) {
       state.results = [1, 2, 3, 4, 5].map(i => row(`A${batch + i}`, (batch + i) * 10));
       const r = await post(ILLUM, { query: 'office', limit: 5 });
       expect(r.json.data.filter(d => d.withheld)).toEqual([]);
     }
-    expect((await getPartner(env, partner.id)).status).toBe('suspended');
-    expect(errorOf(await call('/me'))).toEqual([403, 'partner_suspended']);
+    expect(env.DB.rows("SELECT kind, severity FROM partner_alerts WHERE kind LIKE 'standard_cap%'"))
+      .toEqual([{ kind: 'standard_cap_reached:illuminance', severity: 'critical' }]);
+    expect((await getPartner(env, partner.id)).status).toBe('active');
+    state.results = [row('A1', 10), row('A11', 110)];
+    const r = await post(ILLUM, { query: 'office' });
+    expect(r.json.data).toMatchObject([{ rank: 1, horizontal: { lux: 10 } }, { rank: 2, withheld: true }]);
+    expect(r.json.meta.budget.reason).toBe('per_standard');
+    expect((await call('/me')).status).toBe(200);
+  });
+
+  it('alerts when only a pair no longer fits, and counts it as one record', async () => {
+    const { env, post, state } = await setup({ partner: { illumDailyNew: 3 } });
+    const pair = (name, lux) => row(name, lux, { limitRange: { lowerCode: 'x', upperCode: 'y', qualifier: null } });
+    state.results = [pair('A', 10)];
+    await post(ILLUM, { query: 'office' });
+    expect(env.DB.rows('SELECT new_records, new_units FROM partner_usage_daily WHERE results = 1')).toEqual([{ new_records: 1, new_units: 2 }]);
+    expect(env.DB.rows('SELECT new_records, new_units FROM partner_usage_standard_daily')).toEqual([{ new_records: 1, new_units: 2 }]);
+    state.results = [pair('B', 20)];
+    const r = await post(ILLUM, { query: 'office' });
+    expect(r.json.meta.budget).toMatchObject({ reason: 'daily', remaining: { daily: 1 } });
+    expect(env.DB.rows('SELECT kind FROM partner_alerts').map(a => a.kind)).toContain('budget_100:illuminance');
   });
 });
 
 describe('request bodies', () => {
   const ok = { query: 'office' };
+
+  it('logs filters only once they are validated', async () => {
+    const { env, call, post } = await setup();
+    const logged = () => JSON.parse(env.DB.rows('SELECT filters FROM partner_requests ORDER BY rowid DESC LIMIT 1')[0].filters);
+    const junk = 'j'.repeat(900);
+    for (const body of [
+      { ...ok, units: junk }, { ...ok, limit: junk }, { ...ok, filters: { lighting_zone: junk } },
+      { query: 'a', filters: { standard_id: 'RP-10-20' } },
+    ]) {
+      expect((await post(ILLUM, body)).status).toBeGreaterThanOrEqual(400);
+      expect(logged()).toBeNull();
+    }
+    await post(PASSAGES, { ...ok, limit: junk });
+    expect(logged()).toBeNull();
+    for (const path of [`/usage?days=${junk}`, `/standards?limit=${junk}`, `/standards?cursor=${junk}`, `/standards?collection=${junk}`]) {
+      expect((await call(path)).status).toBe(400);
+      expect(logged()).toBeNull();
+    }
+    await post(ILLUM, { ...ok, units: 'lux', limit: 2, filters: { standard_id: ' RP-10-20 ', lighting_zone: 'Lz3', indoor_outdoor: 'Outdoor' } });
+    expect(logged()).toEqual({ units: 'lux', limit: 2, standard_id: 'RP-10-20', lighting_zone: 'LZ3', indoor_outdoor: 'Outdoor' });
+    await call('/standards?limit=2&collection=Testing');
+    expect(logged()).toEqual({ limit: 2, collection: 'Testing' });
+    await call('/usage?days=7');
+    expect(logged()).toEqual({ days: 7 });
+  });
   it.each([
     [ILLUM, { ...ok, application_codes: ['x'] }, 'application_codes'],
     [ILLUM, { ...ok, debug: true }, 'debug'],

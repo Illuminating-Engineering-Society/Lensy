@@ -202,6 +202,13 @@ export interface KindBudgetStatus {
 
 export type BudgetStatus = { day: string } & Record<DisclosureKind, KindBudgetStatus>;
 
+/** A budget without room for a record, which can happen below its cap: a limit pair is 2 units. */
+export interface BudgetRefusal {
+  kind: DisclosureKind;
+  budget: BudgetReason;
+  standardId: string;
+}
+
 export interface ReservationResult {
   /** recordKeys that may be returned: known already, or newly charged. */
   allowed: ReadonlySet<string>;
@@ -213,6 +220,8 @@ export interface ReservationResult {
   withheld: ReadonlySet<string>;
   /** Why something was withheld; null when nothing was. */
   reason: BudgetReason | null;
+  /** EVERY budget that refused a record, where `reason` names one; for evaluateInlineAlerts. */
+  refusals: readonly BudgetRefusal[];
   /** Read around the reservation, for meta.budget and evaluateInlineAlerts. */
   before: BudgetStatus;
   after: BudgetStatus;
@@ -252,6 +261,8 @@ export interface StandardUsage {
   kind: DisclosureKind;
   /** Records actually returned (withheld ones do not count). */
   returns: number;
+  /** Records charged by this request; a limit pair is ONE record of 2 units. */
+  newRecords: number;
   newUnits: number;
 }
 
@@ -270,6 +281,7 @@ export interface RequestLogEntry {
   query: string | null;
   filters: Record<string, unknown> | null;
   results: number;
+  newRecords: number;
   newUnits: number;
   withheld: number;
   ip: string | null;
@@ -297,8 +309,8 @@ export type AlertSeverity = 'info' | 'warn' | 'critical';
 /**
  * Alerts are deduplicated on (partner, day, kind), so a kind that exists for
  * both data groups carries the group: with a bare 'standard_cap_reached', a
- * passage alert in the morning would swallow the illuminance one that is
- * supposed to suspend the partner in the afternoon.
+ * passage alert in the morning would swallow the critical illuminance one in
+ * the afternoon.
  */
 export type AlertKind =
   | `budget_50:${DisclosureKind}`
@@ -723,11 +735,16 @@ export interface PartnerMeteringModule {
     env: Env, partner: Partner, candidates: readonly DisclosureCandidate[], now: number,
   ): Promise<ReservationResult>;
   getBudgetStatus(env: Env, partner: Partner, now: number): Promise<BudgetStatus>;
+  /** The budgets as `day` began and as it ended (or stands), for the daily check. */
+  getDayBudgets(env: Env, partner: Partner, day: string): Promise<{ before: BudgetStatus; after: BudgetStatus }>;
   /** Request row + daily rollup + per-standard rollup. Deferred by the caller; never throws. */
   logRequest(env: Env, entry: RequestLogEntry): Promise<void>;
-  /** Rollup only (see REJECTED_ENDPOINT_PREFIX). `endpoint` is for the console. Never throws. */
+  /**
+   * Rollup only (see REJECTED_ENDPOINT_PREFIX). `endpoint` is for the console.
+   * `count` > 1 when one write stands for several refusals. Never throws.
+   */
   recordRejected(
-    env: Env, partnerIdOrDash: string, endpoint: string, errorCode: PartnerErrorCode, now: number,
+    env: Env, partnerIdOrDash: string, endpoint: string, errorCode: PartnerErrorCode, now: number, count?: number,
   ): Promise<void>;
   /** The last `days` UTC days, today included. */
   readUsage(env: Env, partnerId: string, days: number, now: number): Promise<UsageDTO>;
@@ -760,12 +777,13 @@ export interface PartnerRetrievalModule {
 /** src/lib/partner-anomaly.ts */
 export interface PartnerAnomalyModule {
   /**
-   * Pure: the alerts THIS reservation caused, from ReservationResult.before/after.
+   * Pure: the alerts THIS reservation caused, from ReservationResult.before/after/refusals.
    * quota_exhausted, auth_failures, shared_ip and daily_budget_streak are the
    * daily check's, read from the rollups.
    */
   evaluateInlineAlerts(
     partner: Partner, before: BudgetStatus, after: BudgetStatus, kind: DisclosureKind,
+    refusals?: readonly BudgetRefusal[],
   ): AlertDraft[];
   /**
    * Store (UNIQUE dedupes), auto-suspend where the kind calls for it, email new

@@ -3,7 +3,7 @@ import { makePartnerTestDb } from './partner-test-db';
 import { MigrationRequiredError, addDays, utcDay } from './partner-types';
 import { createPartner, resetCoverage, updatePartner } from './partner-store';
 import {
-  consumeRequest, getBudgetStatus, logRequest, purgeOldRequests, readCounters, readUsage,
+  consumeRequest, getBudgetStatus, getDayBudgets, logRequest, purgeOldRequests, readCounters, readUsage,
   recordRejected, reserveDisclosures,
 } from './partner-metering';
 
@@ -376,9 +376,9 @@ describe('getBudgetStatus', () => {
 
 const entry = (partnerId, extra = {}) => ({
   id: 'req_1', ts: NOW, partnerId, keyId: 'abcdefghij', endpoint: 'POST /illuminance/search', method: 'POST',
-  status: 200, errorCode: null, query: 'office', filters: { standard_id: 'RP-10-20' }, results: 3, newUnits: 2,
+  status: 200, errorCode: null, query: 'office', filters: { standard_id: 'RP-10-20' }, results: 3, newRecords: 2, newUnits: 2,
   withheld: 1, ip: '203.0.113.9', country: 'US', userAgent: 'ua', endUserHash: null, ms: 12.6,
-  perStandard: [{ standardId: 'RP-10-20', kind: 'illuminance', returns: 3, newUnits: 2 }], ...extra,
+  perStandard: [{ standardId: 'RP-10-20', kind: 'illuminance', returns: 3, newRecords: 2, newUnits: 2 }], ...extra,
 });
 
 describe('logRequest', () => {
@@ -387,11 +387,11 @@ describe('logRequest', () => {
     const batch = vi.spyOn(env.DB, 'batch');
     await logRequest(env, entry(partner.id));
     expect(batch).toHaveBeenCalledTimes(1);
-    await logRequest(env, entry(partner.id, { id: 'req_2', status: 422, errorCode: 'query_refused', results: 0, newUnits: 0, withheld: 0, perStandard: [] }));
+    await logRequest(env, entry(partner.id, { id: 'req_2', status: 422, errorCode: 'query_refused', results: 0, newRecords: 0, newUnits: 0, withheld: 0, perStandard: [] }));
     await logRequest(env, entry(partner.id, { id: 'req_3' }));
     expect(env.DB.rows('SELECT * FROM partner_usage_daily')).toEqual([{
       partner_id: partner.id, day: TODAY, endpoint: 'POST /illuminance/search',
-      requests: 3, errors: 1, results: 6, new_units: 4, withheld: 2,
+      requests: 3, errors: 1, results: 6, new_records: 4, new_units: 4, withheld: 2,
     }]);
     expect(env.DB.rows('SELECT returns, new_units FROM partner_usage_standard_daily')).toEqual([{ returns: 6, new_units: 4 }]);
     expect(env.DB.rows("SELECT * FROM partner_requests WHERE id = 'req_1'")[0]).toMatchObject({
@@ -424,7 +424,7 @@ describe('recordRejected and readUsage', () => {
     await recordRejected(env, '-', 'GET /me', 'invalid_key', NOW);
     await recordRejected(env, '-', 'GET /standards', 'invalid_key', NOW);
     expect(env.DB.rows('SELECT * FROM partner_usage_daily')).toEqual([{
-      partner_id: '-', day: TODAY, endpoint: 'rejected:invalid_key', requests: 0, errors: 2, results: 0, new_units: 0, withheld: 0,
+      partner_id: '-', day: TODAY, endpoint: 'rejected:invalid_key', requests: 0, errors: 2, results: 0, new_records: 0, new_units: 0, withheld: 0,
     }]);
     expect(env.DB.rows('SELECT id FROM partner_requests')).toEqual([]);
   });
@@ -432,7 +432,7 @@ describe('recordRejected and readUsage', () => {
   it('sums by day and by endpoint over the asked days only', async () => {
     const { env, partner } = await setup();
     await logRequest(env, entry(partner.id, { id: 'a' }));
-    await logRequest(env, entry(partner.id, { id: 'b', endpoint: 'GET /me', results: 0, newUnits: 0, withheld: 0, perStandard: [] }));
+    await logRequest(env, entry(partner.id, { id: 'b', endpoint: 'GET /me', results: 0, newRecords: 0, newUnits: 0, withheld: 0, perStandard: [] }));
     await logRequest(env, entry(partner.id, { id: 'c', ts: NOW - DAY }));
     await logRequest(env, entry(partner.id, { id: 'd', ts: NOW - 2 * DAY }));
     await logRequest(env, entry('ptn_other', { id: 'e' }));
@@ -451,6 +451,74 @@ describe('recordRejected and readUsage', () => {
     });
     expect((await readUsage(env, partner.id, 1, NOW)).days).toHaveLength(1);
     expect(await readUsage(env, 'ptn_none', 30, NOW)).toEqual({ days: [], by_endpoint: [] });
+  });
+});
+
+describe('counting records apart from units', () => {
+  it('reports a limit pair as one new record of two units', async () => {
+    const { env, partner } = await setup();
+    await logRequest(env, entry(partner.id, {
+      results: 1, newRecords: 1, newUnits: 2, withheld: 0,
+      perStandard: [{ standardId: 'RP-10-20', kind: 'illuminance', returns: 1, newRecords: 1, newUnits: 2 }],
+    }));
+    const usage = await readUsage(env, partner.id, 1, NOW);
+    expect(usage.days[0].new_records).toBe(1);
+    expect(usage.by_endpoint[0].new_records).toBe(1);
+    expect(env.DB.rows('SELECT new_records, new_units FROM partner_usage_standard_daily')).toEqual([{ new_records: 1, new_units: 2 }]);
+  });
+
+  it('lets one write stand for several refusals', async () => {
+    const { env } = await setup();
+    await recordRejected(env, '-', 'GET /me', 'invalid_key', NOW, 20);
+    await recordRejected(env, '-', 'GET /me', 'invalid_key', NOW);
+    expect(env.DB.rows('SELECT errors FROM partner_usage_daily')).toEqual([{ errors: 21 }]);
+  });
+});
+
+describe('budgets that turn a record away', () => {
+  it('names every one, also when it still has a unit left', async () => {
+    const applications = activeRows('RP-10-20', 20);
+    const { env, partner } = await setup({ illumPerStandardPct: 50, illumDailyNew: 10 }, { applications });
+    await reserveDisclosures(env, partner, many(0, 9), NOW);
+    const result = await reserveDisclosures(env, partner, [candidate('pair', { units: 2 })], NOW);
+    expect(result).toMatchObject({ reason: 'per_standard', after: { illuminance: { daily: { used: 9 } } } });
+    expect(result.refusals).toEqual([
+      { kind: 'illuminance', budget: 'per_standard', standardId: 'RP-10-20' },
+      { kind: 'illuminance', budget: 'daily', standardId: 'RP-10-20' },
+    ]);
+    expect((await reserveDisclosures(env, partner, [candidate(0)], NOW)).refusals).toEqual([]);
+  });
+});
+
+describe('getDayBudgets', () => {
+  it('gives a past day as it began and as it ended, without what came later', async () => {
+    const { env, partner } = await setup({ illumCoverageCap: 20 }, { now: NOW - 5 * DAY });
+    await reserveDisclosures(env, partner, many(0, 3), NOW - 2 * DAY);
+    await reserveDisclosures(env, partner, many(3, 4), NOW - DAY);
+    await reserveDisclosures(env, partner, many(7, 5), NOW);
+    const { before, after } = await getDayBudgets(env, partner, utcDay(NOW - DAY));
+    expect(before.illuminance).toMatchObject({ daily: { used: 0 }, rolling30d: { used: 3 }, coverage: { used: 3 }, perStandard: [{ used: 3 }] });
+    expect(after.illuminance).toMatchObject({ daily: { used: 4 }, rolling30d: { used: 7 }, coverage: { used: 7 }, perStandard: [{ used: 7 }] });
+  });
+});
+
+describe('the cost of a request', () => {
+  it('reads by index: never the whole applications table, nor the whole ledger for today', async () => {
+    const { env, partner } = await setup({ illumPerStandardPct: 50, illumDailyNew: 10, illum30dNew: 20 },
+      { applications: activeRows('RP-10-20', 20) });
+    await reserveDisclosures(env, partner, [candidate(1)], NOW);
+    const plans = env.DB.queries.map(({ sql, params }) =>
+      env.DB.rows(`EXPLAIN QUERY PLAN ${sql}`,
+        ...(/\?\d/.test(sql) ? [Object.fromEntries(params.map((p, i) => [i + 1, p]))] : params)).map(p => p.detail).join('\n'));
+    const counts = plans.filter(p => /\bapplications\b/.test(p));
+    expect(counts).toHaveLength(2);
+    for (const plan of counts) {
+      expect(plan).toMatch(/applications USING (?:COVERING )?INDEX idx_applications_(?:standard|page) \(Standard=\?\)/);
+      expect(plan).not.toContain('idx_applications_active');
+    }
+    const upsert = plans.find((_, i) => /INSERT INTO partner_disclosures/.test(env.DB.queries[i].sql));
+    expect(upsert).toMatch(/idx_partner_disclosures_day \(partner_id=\? AND kind=\? AND first_seen_day=\?\)/);
+    expect(upsert).not.toMatch(/PRIMARY KEY \(partner_id=\? AND kind=\?\)/);
   });
 });
 

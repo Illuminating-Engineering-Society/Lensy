@@ -74,7 +74,7 @@ describe('partnerSearchEnv', () => {
     const match = (id, meta, score = 0.8) => ({ id, score, metadata: { standard_id: null, page_number: 7, section: null, ...meta } });
     const matches = [
       match('RP825E2_0001', { chunk_type: 'application', application_code: 'RP825E2_0001', standard_code: 'RP-8-25+E2' }),
-      match('RP-8-25+E2-chunk-1', { chunk_type: 'text', standard_id: 'RP-8-25+E2', standard_code: 'RP-8-25+E2', excerpt_text: text }),
+      match('RP-8-25+E2-chunk-1', { chunk_type: 'text', page_number: 8, standard_id: 'RP-8-25+E2', standard_code: 'RP-8-25+E2', excerpt_text: text }),
       match('RP-8-22-chunk-1', { chunk_type: 'text', standard_id: 'RP-8-22', standard_code: 'RP-8-22', excerpt_text: `Old. ${text}` }, 0.95),
     ];
     const query = vi.fn(async () => ({ matches: matches.map(m => ({ ...m, metadata: { ...m.metadata } })) }));
@@ -206,6 +206,20 @@ describe('searchIlluminance', () => {
   });
 });
 
+describe('a word no LIKE pattern can hold', () => {
+  it.each(['x'.repeat(60), 'é'.repeat(40), '\u{1F4A1}'.repeat(30)])('is cut before the table search (%#)', async (word) => {
+    const env = makeEnv();
+    const deps = stub([]);
+    await searchIlluminance(env, await context(env), illum({ query: `office ${word} desk` }), deps);
+    const [first, cut, last] = deps.runSingleSearch.mock.calls[0][0].split(' ');
+    expect([first, last]).toEqual(['office', 'desk']);
+    const bytes = Buffer.byteLength(cut);
+    expect(bytes).toBeGreaterThan(40);
+    expect(bytes).toBeLessThanOrEqual(48); // D1 allows 50 with the two "%"
+    expect(word.startsWith(cut)).toBe(true);
+  });
+});
+
 describe('searchPassages', () => {
   const PROSE = 'Glare is reduced when the luminance of the source is kept low relative to its surroundings.';
   const ask = async (env, results, partner = {}, over = {}) =>
@@ -243,6 +257,72 @@ describe('searchPassages', () => {
       expect((await ask(env, results())).records).toHaveLength(1);
     });
 
+  // As ingested: criteria tables the chunker filed under 'text'.
+  const TABLES = [
+    '[Section Annex A] Sorting A M P 300 lx @ 0.76 m 30 fc @ 2.5 ft Avg 3:1 Avg:Min L 75 lx @ 1.22 m 7.5 fc @ 4 ft Avg '
+      + 'Conferencing Meeting Discourse A P 300 lx @ 0.76 m 30 fc @ 2.5 ft Avg',
+    'Broomball IV N 200 lx @ 0.0 m 20 fc @ 0.0 ft Miniature Golf 100 lx@ 0.0 m Horseshoes III 100 lx @ 0.0 m',
+  ];
+  it.each(TABLES)('never serves a criteria table as prose, whatever the scopes (%#)', async (text) => {
+    const env = makeEnv();
+    // The next match takes the place, rather than the answer coming up short.
+    const set = await ask(env, [passage(text, { score: 0.9 }), passage(PROSE)], {}, { limit: 1 });
+    expect(set.records.map(r => r.dto.text)).toEqual(['Glare is reduced when the luminance of the source is kept']);
+  });
+
+  it('never serves text from a page that holds table rows', async () => {
+    const env = makeEnv();
+    const at = (Page_Number, Active = 1, Standard = 'RP-10-20') =>
+      env.DB.insert('applications', { code: `P_${++n}`, App: 'Offices', Standard, Page_Number, Active });
+    at(3); at(5, 0); at(6, 1, 'RP-8-25+E2');
+    const pages = async () => (await ask(env, [3, 5, 6].map(pageNumber => passage(`${pageNumber} ${PROSE}`, { pageNumber }))))
+      .records.map(r => r.dto.source.page);
+    expect(await pages()).toEqual([5, 6]);
+    env.DB.rows('DROP TABLE applications');
+    await expect(pages()).rejects.toThrow();
+  });
+
+  it('allows one such value in a sentence, for a partner with the illuminance scope', async () => {
+    expect((await ask(makeEnv(), [passage(`${PROSE} Provide 300 lx @ 0.76 m.`)])).records).toHaveLength(1);
+  });
+
+  it.each([
+    'Table 16-5. Recommended Illuminance and Uniformity for Accident Investigation Sites Location Avg. Illuminance, lux (fc) '
+      + 'Uniformity Horizontal, ground plane 16 (1.5) 1.5 – 2.0 Vertical, facing shoulder 5 (0.5) 1.5',
+    'Freeway, 4.0 (0.4) 6.0 (0.6) 5.0 (0.5)', 'Expressway 6.0 (0.6) 9.0 (0.8)',
+    'The average is 16 (1.5) where illuminance matters.', 'Provide 300 (30) lux (fc) on the desk.',
+  ])('withholds values whose unit is in the heading, without the scope: %s', async (text) => {
+    const env = makeEnv();
+    expect((await ask(env, [passage(text)], { scopes: ['passages'] })).records).toHaveLength(0);
+    expect((await ask(env, [passage(text)])).records).toHaveLength(1);
+  });
+
+  it.each([
+    'Boyce P. Illuminance and task. Lighting Res Technol. 1996;25(3):11-20.', 'Rea M. Illuminance. J Illum Eng Soc. 1986; 15 (2) and 16(1).',
+    'Section 4 (see 5) covers illuminance.',
+  ])('does not take a citation for a value: %s', async (text) => {
+    expect((await ask(makeEnv(), [passage(text)], { scopes: ['passages'] })).records).toHaveLength(1);
+  });
+
+  it('asks for body text only, on the safe env narrowed to the licence', async () => {
+    const query = vi.fn(async () => ({ matches: [] }));
+    const env = makeEnv({ VECTORIZE: { query } });
+    const deps = stub([]);
+    const search = async (partner) => {
+      await searchPassages(env, await context(env, partner), { query: 'Search: glare', filters: {}, limit: 5 }, deps);
+      return deps.runSingleSearch.mock.lastCall;
+    };
+    const [text, filters, , open, types] = await search({});
+    expect([text, filters, [...types]]).toEqual(['glare', {}, ['body']]);
+    expect('VECTORIZE_DEPRECATED' in open).toBe(false);
+    expect(open.VECTORIZE).toBe(env.VECTORIZE);
+
+    const [, , , narrow] = await search({ collections: ['Roadway'] });
+    expect('VECTORIZE_DEPRECATED' in narrow).toBe(false);
+    await narrow.VECTORIZE.query([1], { topK: 5 });
+    expect(query).toHaveBeenLastCalledWith([1], { topK: 5, filter: { standard_code: { $in: ['RP-8-25+E2'] } } });
+  });
+
   it('names sections from the standard\'s own index', async () => {
     const env = makeEnv();
     env.DB.rows("UPDATE standards SET sections_json = ? WHERE id = 'RP-10-20'", JSON.stringify({ '3.0': 'Quality of Light', '3.2': 'Glare Control' }));
@@ -273,6 +353,15 @@ describe('lookupDefinitions', () => {
     expect(await terms(env, '%')).toEqual([]);
     expect(await terms(env, 'c_lor')).toEqual([]);
     expect(await terms(env, 'x'.repeat(200))).toEqual([]);
+  });
+
+  it('finds a term however its quotes, dashes and capitals are typed', async () => {
+    const env = makeEnv();
+    const printed = ['Abbe’s law', 'artificial sky “mirror box”', 'Talbot–Plateau law', 'Éclairage'];
+    printed.forEach((term, i) => env.DB.insert('definitions', { slug: `t-${i}`, term, html: 'x', text: 'x' }));
+    for (const asked of [...printed, 'Abbe\'s law', 'artificial sky "mirror box"', 'talbot-plateau LAW', 'éclairage']) {
+      expect(await terms(env, asked), asked).toHaveLength(1);
+    }
   });
 
   it('cites the LS-1 row although the glossary is filed as LS-1-25', async () => {
@@ -318,6 +407,15 @@ describe('listStandards', () => {
     expect(await list({ q: '%' })).toEqual(['LM-100-24']);
     expect(await list({ q: 't_t' })).toEqual(['LM-100-24']);
     expect(await list({ q: 'q'.repeat(100) })).toEqual([]);
+  });
+
+  it('finds a title however its dashes and capitals are typed', async () => {
+    const env = makeEnv();
+    env.DB.rows("UPDATE standards SET title = 'Lighting Science: Vision – Perception', full_designation = 'Étude LS-1' WHERE id = 'LS-1'");
+    const ctx = await context(env);
+    for (const q of ['vision - perception', 'Vision – Perception', 'étude', 'ÉTUDE']) {
+      expect(ids(await listStandards(env, ctx, { limit: 50, q })), q).toEqual(['LS-1']);
+    }
   });
 
   it('applies the licence before cutting the page', async () => {

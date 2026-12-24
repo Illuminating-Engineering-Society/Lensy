@@ -1,12 +1,15 @@
 /**
  * Partner API monitoring (contract §5): what looks like harvesting or misuse,
  * stored as one alert per partner, day and kind, mailed to staff, and — for the
- * two patterns that mean the dataset is being walked through — answered by
- * suspending the partner.
+ * one pattern that means the dataset is being walked through, the daily budget
+ * nearly used up several days running — answered by suspending the partner.
+ * Filling a per-standard cap does not suspend: the cap itself already stops the
+ * copying, and at its floor of 10 units ordinary use can reach it.
  *
  * Two entry points feed it. evaluateInlineAlerts looks at one reservation,
  * with no I/O of its own. runDailyPartnerChecks is the cron, for what only
- * shows across requests, partners or days.
+ * shows across requests, partners or days — and, since the inline alerts are
+ * written after the response and can be lost, for the budgets once more.
  *
  * Nothing here throws: alerting is deferred work beside an answer that has
  * already been decided. The budgets, not these alerts, are what bound
@@ -14,12 +17,13 @@
  */
 
 import { describeSendError, isEmailAddress } from './email';
+import { getDayBudgets } from './partner-metering';
 import { listPartners, suspendPartner } from './partner-store';
 import {
   UNKNOWN_PARTNER_ID, addDays, isMissingPartnerTable, utcDay,
 } from './partner-types';
 import type {
-  AlertDraft, AlertKind, AlertSeverity, BudgetStatus, BudgetWindow, DisclosureKind, Partner,
+  AlertDraft, AlertKind, AlertSeverity, BudgetReason, BudgetRefusal, BudgetStatus, BudgetWindow, DisclosureKind, Partner,
   PartnerAnomalyModule,
 } from './partner-types';
 
@@ -75,14 +79,20 @@ function noveltyDraft(kind: DisclosureKind, newUnits: number, returned: number):
  * The alerts one reservation caused. Budget and per-standard alerts fire on the
  * crossing (below before, at or above after), so a partner sitting at a limit
  * does not raise them again with every request.
+ *
+ * `refusals` covers a cap that is spent without being reached: a limit pair is 2
+ * units, so 14 of 15 can be the end. That state has no crossing to see, and is
+ * reported whenever it turns a record away; the store keeps one a day.
  */
 export function evaluateInlineAlerts(
   _partner: Partner, before: BudgetStatus, after: BudgetStatus, kind: DisclosureKind,
+  refusals: readonly BudgetRefusal[] = [],
 ): AlertDraft[] {
   const was = before[kind];
   const is = after[kind];
   const drafts: AlertDraft[] = [];
-  const windows: Array<[string, BudgetWindow, BudgetWindow]> = [
+  const refused = refusals.filter(r => r.kind === kind);
+  const windows: Array<[BudgetReason, BudgetWindow, BudgetWindow]> = [
     ['daily', was.daily, is.daily],
     ['rolling_30d', was.rolling30d, is.rolling30d],
     ['coverage', was.coverage, is.coverage],
@@ -90,7 +100,8 @@ export function evaluateInlineAlerts(
 
   for (const { pct, severity } of BUDGET_THRESHOLDS) {
     const crossed = windows.flatMap(([window, from, to]) =>
-      to.cap !== null && to.cap > 0 && !atLeast(from.used, to.cap, pct) && atLeast(to.used, to.cap, pct)
+      to.cap !== null && to.cap > 0 && !atLeast(from.used, to.cap, pct)
+        && (atLeast(to.used, to.cap, pct) || (pct === 100 && refused.some(r => r.budget === window)))
         ? [{ window, used: to.used, cap: to.cap, pct: Math.round((to.used * 100) / to.cap) }]
         : []);
     if (crossed.length) {
@@ -103,8 +114,9 @@ export function evaluateInlineAlerts(
   }
 
   const usedBefore = new Map(was.perStandard.map(s => [s.standardId, s.used]));
+  const outOfRoom = new Set(refused.filter(r => r.budget === 'per_standard').map(r => r.standardId));
   const reached = is.perStandard.flatMap(s =>
-    s.cap !== null && s.used >= s.cap && (usedBefore.get(s.standardId) ?? 0) < s.cap
+    s.cap !== null && (s.used >= s.cap || outOfRoom.has(s.standardId)) && (usedBefore.get(s.standardId) ?? 0) < s.cap
       ? [{ standard_id: s.standardId, used: s.used, cap: s.cap }]
       : []);
   if (reached.length) {
@@ -157,7 +169,9 @@ export function describeAlert(alert: { kind: AlertKind | string; detail?: unknow
       .join(', ');
     return {
       title: `${pct}% of a budget for ${data} used`,
-      sentence: `The partner has used at least ${pct}% of a budget for new ${data}${used ? `: ${used}` : ''}.`,
+      sentence: pct === '100'
+        ? `A budget for new ${data} has no room for further records${used ? `: ${used}` : ''}.`
+        : `The partner has used at least ${pct}% of a budget for new ${data}${used ? `: ${used}` : ''}.`,
       recommendedAction: pct === '100'
         ? 'New records are now withheld. Check that the use matches the agreement before raising any limit.'
         : 'No action needed unless this is unexpected for the partner.',
@@ -170,9 +184,10 @@ export function describeAlert(alert: { kind: AlertKind | string; detail?: unknow
         .map(s => `${String(s.standard_id)} (${num(s.used)} of ${num(s.cap)})`).join(', ');
       return {
         title: `Per-standard limit reached for ${data}`,
-        sentence: `The partner reached the most ${data} it may receive from one standard${list ? `: ${list}` : ''}.${suspension}`,
-        recommendedAction: review
-          ?? 'Check whether the requests look like normal use or like copying the standard.',
+        sentence: `The partner reached the most ${data} it may receive from one standard${list ? `: ${list}` : ''}. `
+          + 'Nothing further from there is given out; access otherwise continues.',
+        recommendedAction: 'Check whether the requests look like normal use or like copying the standard. '
+          + 'Suspend the partner by hand if it is copying.',
       };
     }
     case 'high_novelty':
@@ -229,16 +244,17 @@ export function describeAlert(alert: { kind: AlertKind | string; detail?: unknow
 
 /** One sentence for partners.suspended_reason; null = this kind never suspends. */
 function suspensionReason(draft: AlertDraft): string | null {
-  if (draft.kind === 'standard_cap_reached:illuminance') {
-    const ids = items(draft.detail.standards).map(s => String(s.standard_id)).join(', ');
-    return `Automatic suspension: per-standard limit for illuminance values reached${ids ? ` (${ids})` : ''}.`
-      .slice(0, 500);
-  }
   if (draft.kind === 'daily_budget_streak') {
     return `Automatic suspension: ${STREAK_PCT}% or more of the daily illuminance budget used ${STREAK_DAYS} days running.`;
   }
   return null;
 }
+
+const SEVERITY_ORDER: readonly AlertSeverity[] = ['critical', 'warn', 'info'];
+
+/** Position in the mail, whose subject is the first: a suspension, then by severity. */
+const urgency = (a: AlertDraft): number =>
+  (a.detail.auto_suspended || a.detail.auto_suspend_failed ? 0 : 1 + SEVERITY_ORDER.indexOf(a.severity));
 
 async function sendAlertEmail(
   env: Env, partner: Partner | null, day: string, alerts: readonly AlertDraft[],
@@ -246,7 +262,7 @@ async function sendAlertEmail(
   const to = (env.PARTNER_API_ALERT_EMAIL || '').trim();
   if (!to || !isEmailAddress(to) || !env.SEND_EMAIL || !alerts.length) return;
   const who = partner ? `${partner.name} (${partner.id})` : 'Unidentified callers';
-  const described = alerts.map(a => ({ ...describeAlert(a), severity: a.severity }));
+  const described = [...alerts].sort((a, b) => urgency(a) - urgency(b)).map(a => ({ ...describeAlert(a), severity: a.severity }));
   const body = [
     `Partner: ${who}`,
     `Day (UTC): ${day}`,
@@ -265,6 +281,22 @@ async function sendAlertEmail(
   } catch (err) {
     console.error('partner_alert_email_failed', { error: describeSendError(err) });
   }
+}
+
+/**
+ * May the streak still suspend? Every cron run finds it again, so it acts once,
+ * or it would undo a resume. A suspension that FAILED is tried again, unless
+ * staff have resumed the partner since.
+ */
+async function streakMayAct(env: Env, partnerId: string, day: string, kind: AlertKind): Promise<boolean> {
+  const row = await env.DB.prepare(
+    'SELECT detail, created_at FROM partner_alerts WHERE partner_id = ? AND day = ? AND kind = ?',
+  ).bind(partnerId, day, kind).first<{ detail: string | null; created_at: number }>();
+  if (!row) return true;
+  if (!/"auto_suspend_failed":true/.test(row.detail ?? '')) return false;
+  return !(await env.DB.prepare(
+    "SELECT 1 FROM partner_audit WHERE partner_id = ? AND ts >= ? AND action = 'partner.resume' LIMIT 1",
+  ).bind(partnerId, row.created_at).first());
 }
 
 interface StoreOutcome {
@@ -286,20 +318,17 @@ async function storeAlerts(
       const detail: Record<string, unknown> = { ...draft.detail };
       let suspendedByThis = false;
       const reason = partner?.autoSuspend ? suspensionReason(draft) : null;
-      // A cap crossing is a new event each time it is reported, so it suspends
-      // even when today already has the alert (staff resumed, and the partner
-      // then filled another standard). The streak is recomputed by every cron
-      // run, so it acts only the first time, or it would undo a resume.
-      const act = reason !== null && (draft.kind !== 'daily_budget_streak' || !(await env.DB.prepare(
-        'SELECT 1 FROM partner_alerts WHERE partner_id = ? AND day = ? AND kind = ?',
-      ).bind(partnerId, day, draft.kind).first()));
 
       // Suspension comes before the insert: stopping access matters more than
       // the record of why, and the record can then say what happened.
-      if (act) {
+      let acted = false;
+      if (reason !== null) {
         try {
-          const after = await suspendPartner(env, partnerId, reason!, 'system', now);
-          suspendedByThis = after?.suspendedBy === 'system' && after.suspendedAt === now;
+          acted = await streakMayAct(env, partnerId, day, draft.kind);
+          if (acted) {
+            const after = await suspendPartner(env, partnerId, reason, 'system', now);
+            suspendedByThis = after?.suspendedBy === 'system' && after.suspendedAt === now;
+          }
           if (suspendedByThis) detail.auto_suspended = true;
         } catch (err) {
           detail.auto_suspend_failed = true;
@@ -308,15 +337,29 @@ async function storeAlerts(
       }
       suspended ||= suspendedByThis;
 
-      const row = await env.DB.prepare(
-        `INSERT OR IGNORE INTO partner_alerts (partner_id, day, kind, severity, detail, created_at)
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
-      ).bind(partnerId, day, draft.kind, draft.severity, JSON.stringify(detail), now).first();
       const final: AlertDraft = { kind: draft.kind, severity: draft.severity, detail };
-      if (row) stored.push(final);
-      if ((row && draft.severity !== 'info') || suspendedByThis) mail.push(final);
+      let isNew = false;
+      let unrecorded = false;
+      try {
+        isNew = (await env.DB.prepare(
+          `INSERT OR IGNORE INTO partner_alerts (partner_id, day, kind, severity, detail, created_at)
+           VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+        ).bind(partnerId, day, draft.kind, draft.severity, JSON.stringify(detail), now).first()) !== null;
+        // Today's row is from the run whose suspension failed: it must not go on
+        // saying so.
+        if (!isNew && acted && !detail.auto_suspend_failed) {
+          await env.DB.prepare('UPDATE partner_alerts SET detail = ? WHERE partner_id = ? AND day = ? AND kind = ?')
+            .bind(JSON.stringify(detail), partnerId, day, draft.kind).run();
+        }
+      } catch (err) {
+        // The mail is then the only trace there will be.
+        unrecorded = true;
+        console.error('partner alert write failed:', draft.kind, errorText(err));
+      }
+      if (isNew) stored.push(final);
+      if (((isNew || unrecorded) && draft.severity !== 'info') || suspendedByThis) mail.push(final);
     } catch (err) {
-      console.error('partner alert write failed:', draft.kind, errorText(err));
+      console.error('partner alert failed:', draft.kind, errorText(err));
     }
   }
 
@@ -448,7 +491,27 @@ const budgetStreak: Check = async (env, day, partners) => {
   return findings;
 };
 
+/**
+ * The budget crossings of that day once more: persistAlerts runs after the
+ * response, and a Worker that is stopped or a write that fails loses it. What
+ * was stored inline is kept as it is.
+ */
+const budgetCrossings: Check = async (env, day, partners) => {
+  const { results } = await env.DB.prepare(
+    'SELECT DISTINCT partner_id, kind FROM partner_disclosures WHERE first_seen_day = ?',
+  ).bind(day).all<{ partner_id: string; kind: DisclosureKind }>();
+  const findings: Finding[] = [];
+  for (const { partner_id: partnerId, kind } of results) {
+    const partner = partners.get(partnerId);
+    if (!partner) continue;
+    const { before, after } = await getDayBudgets(env, partner, day);
+    findings.push(...evaluateInlineAlerts(partner, before, after, kind).map(draft => ({ partnerId, draft })));
+  }
+  return findings;
+};
+
 const CHECKS: ReadonlyArray<[string, Check]> = [
+  ['budget_crossings', budgetCrossings],
   ['high_novelty', highNovelty],
   ['quota_exhausted', quotaExhausted],
   ['auth_failures', authFailures],
@@ -458,8 +521,7 @@ const CHECKS: ReadonlyArray<[string, Check]> = [
 
 /**
  * The cron, over yesterday and today. `purge` is the metering module's
- * purgeOldRequests, passed in so this module does not depend on that one; it
- * runs last, after the checks have read what they need.
+ * purgeOldRequests; it runs last, after the checks have read what they need.
  */
 export async function runDailyPartnerChecks(
   env: Env, now: number, purge?: (env: Env, now: number) => Promise<unknown>,

@@ -1,8 +1,9 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import vm from 'node:vm';
+import { MAX_RATE_PER_MINUTE } from '../../lib/partner-store';
 import { PRESETS } from '../../lib/partner-types';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -89,6 +90,59 @@ describe('Partner API tab', () => {
     run(`api = async () => ({ status: 200, data: { apiEnabled: ${apiEnabled}, partners: [], alerts: [] } })`);
     await run('loadPartners()');
     expect(/switched OFF/.test(el('pa-banner').textContent)).toBe(shown);
+  });
+
+  it('says what the server does about end dates, suspension and the rate', () => {
+    const help = plain(run("PA_AGREEMENT_FIELDS.find(f => f[0] === 'agreementEnds')[2]"));
+    expect(help).toMatch(/last day of access/);
+    run(`paRenderEditForm(${JSON.stringify(partner())})`);
+    const form = el('pa-d-form').innerHTML;
+    expect(form).toMatch(/80% or more .* three days running/);
+    expect(form).toMatch(/one standard only raises an alert/);
+    expect(form).toContain(`id="pa-e-ratePerMinute" type="number" min="0" max="${MAX_RATE_PER_MINUTE}"`);
+  });
+
+  describe('issuing a key', () => {
+    let answer;
+    let said;
+    const open = (id, name) => run(`paOpen = { id: ${JSON.stringify(id)}, partner: { name: ${JSON.stringify(name)} }, keys: [] }; paOpenKey()`);
+    const submit = () => run('paSubmitKey({ preventDefault() {} })');
+    beforeEach(() => {
+      said = [];
+      ctx.alert = text => said.push(text);
+      ctx.confirm = () => true;
+      ctx.nextAnswer = () => new Promise(resolve => { answer = resolve; });
+      run('api = () => nextAnswer(); paRefreshOpen = async () => {}; loadPartners = async () => {}');
+      el('pa-k-token').value = '';
+    });
+    const created = { status: 200, data: { token: 'lens_sk_live_A', key: { last4: 'wxyz' } } };
+
+    it('shows the token in the dialog that asked', async () => {
+      open('p_a', 'Acme');
+      const done = submit();
+      answer(created);
+      await done;
+      expect(el('pa-k-token').value).toBe('lens_sk_live_A');
+      expect(said).toEqual([]);
+    });
+
+    it.each([['created', created], ['refused', { status: 422, data: { error: 'Too many keys.' } }]])(
+      'keeps a late answer (%s) out of another partner\'s dialog, and tells staff', async (_name, late) => {
+        open('p_a', 'Acme');
+        el('pa-k-label').value = 'prod';
+        const done = submit();
+        run('paCloseKey()');
+        open('p_b', 'Beta');
+        expect(el('pa-k-submit').disabled).toBe(false);
+        answer(late);
+        await done;
+        expect(el('pa-k-token').value).toBe('');
+        expect(el('pa-k-msg').textContent).toBe('');
+        expect(said).toHaveLength(1);
+        expect(said[0]).toContain('Acme (prod)');
+        expect(said[0]).toMatch(late === created ? /Revoke the key ending …wxyz/ : /Too many keys/);
+        expect(said[0]).not.toContain('lens_sk_live_A');
+      });
   });
 
   it('escapes partner-supplied text in the list and alerts', () => {

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   describeAlert, evaluateInlineAlerts, persistAlerts, runDailyPartnerChecks,
 } from './partner-anomaly';
-import { createPartner, getPartner, listAudit, resumePartner } from './partner-store';
+import { createPartner, getPartner, listAudit, resumePartner, suspendPartner } from './partner-store';
 import { makePartnerTestDb } from './partner-test-db';
 
 const NOW = Date.parse('2026-12-10T10:00:00Z') / 1000;
@@ -79,6 +79,20 @@ describe('evaluateInlineAlerts', () => {
     expect(passage[0]).toMatchObject({ kind: 'standard_cap_reached:passage', severity: 'warn' });
   });
 
+  it('reports a cap that is spent without being reached: a pair needs two units', () => {
+    const at = status({ daily: 14, caps: [15, null, null], std: [['A', 9, 10], ['B', 10, 10]] });
+    const refusals = [
+      { kind: 'illuminance', budget: 'per_standard', standardId: 'A' }, { kind: 'illuminance', budget: 'daily', standardId: 'A' },
+      { kind: 'illuminance', budget: 'per_standard', standardId: 'B' }, { kind: 'passage', budget: 'coverage', standardId: 'A' },
+    ];
+    expect(evaluateInlineAlerts({}, at, at, 'illuminance')).toEqual([]);
+    const drafts = evaluateInlineAlerts({}, at, at, 'illuminance', refusals);
+    expect(kinds(drafts)).toEqual(['budget_100:illuminance', 'standard_cap_reached:illuminance']);
+    expect(drafts[0].detail.windows).toEqual([{ window: 'daily', used: 14, cap: 15, pct: 93 }]);
+    expect(drafts[1].detail.standards).toEqual([{ standard_id: 'A', used: 9, cap: 10 }]);
+    expect(describeAlert(drafts[0]).sentence).toContain('no room for further records: 14 of 15 (daily)');
+  });
+
   it('flags high novelty only above 70 % with 50 records, on a request that added units', () => {
     const run = (daily, returned, added = 1) => kinds(evaluateInlineAlerts(
       {},
@@ -98,6 +112,8 @@ describe('persistAlerts', () => {
   const info = { kind: 'budget_50:passage', severity: 'info', detail: {} };
   const cap = { kind: 'standard_cap_reached:illuminance', severity: 'critical', detail: { standards: [{ standard_id: 'RP-1-20', used: 10, cap: 10 }] } };
 
+  const streak = { kind: 'daily_budget_streak', severity: 'critical', detail: { daily_budget: 40, days: [] } };
+
   it('stores each kind once a day and mails only new warn/critical ones', async () => {
     const { db, env, mail, make } = await setup();
     const partner = await make('Acme');
@@ -114,33 +130,51 @@ describe('persistAlerts', () => {
     expect((await getPartner(env, partner.id)).status).toBe('active');
   });
 
-  it('suspends on the illuminance per-standard cap, as system, and says so', async () => {
+  it('never suspends for a per-standard cap, and says that access continues', async () => {
     const { db, env, mail, make } = await setup();
     const partner = await make('Acme');
-    const [stored] = await persistAlerts(env, partner, [cap], NOW);
+    const [stored] = await persistAlerts(env, partner, [cap, { ...cap, kind: 'standard_cap_reached:passage' }], NOW);
+    expect(stored).toEqual(cap);
+    expect((await getPartner(env, partner.id)).status).toBe('active');
+    expect((await listAudit(env, partner.id)).map(a => a.action)).not.toContain('partner.suspend');
+    expect(alertRows(db)[0]).toMatchObject({ severity: 'critical', detail: JSON.stringify(cap.detail) });
+    expect(mail).toHaveLength(1);
+    expect(mail[0].text).toContain('access otherwise continues');
+    expect(mail[0].text).not.toContain('suspended automatically');
+  });
+
+  it('suspends for a budget streak, as system, and says so, unless the partner opted out', async () => {
+    const { db, env, mail, make } = await setup();
+    const partner = await make('Acme');
+    const [stored] = await persistAlerts(env, partner, [streak], NOW);
     expect(stored.detail.auto_suspended).toBe(true);
     const after = await getPartner(env, partner.id);
     expect(after).toMatchObject({ status: 'suspended', suspendedBy: 'system' });
-    expect(after.suspendedReason).toContain('RP-1-20');
+    expect(after.suspendedReason).toContain('3 days running');
     expect((await listAudit(env, partner.id))[0]).toMatchObject({ actor: 'system', action: 'partner.suspend' });
     expect(JSON.parse(alertRows(db)[0].detail).auto_suspended).toBe(true);
     expect(mail[0].text).toContain('suspended automatically');
 
-    // Resumed, then another standard fills the same day: suspended and mailed again.
-    await resumePartner(env, partner.id, 'a@ies.org', NOW + 10);
-    expect(await persistAlerts(env, partner, [cap], NOW + 20)).toEqual([]);
-    expect((await getPartner(env, partner.id)).status).toBe('suspended');
-    expect(mail).toHaveLength(2);
+    const manual = await make('Manual', { autoSuspend: false });
+    await persistAlerts(env, manual, [streak], NOW);
+    expect((await getPartner(env, manual.id)).status).toBe('active');
   });
 
-  it('respects autoSuspend = false and never suspends for passages', async () => {
-    const { env, make } = await setup();
-    const manual = await make('Manual', { autoSuspend: false });
-    await persistAlerts(env, manual, [cap], NOW);
-    expect((await getPartner(env, manual.id)).status).toBe('active');
-    const other = await make('Other');
-    await persistAlerts(env, other, [{ ...cap, kind: 'standard_cap_reached:passage' }], NOW);
-    expect((await getPartner(env, other.id)).status).toBe('active');
+  it('puts the most urgent alert in the subject', async () => {
+    const { env, mail, make } = await setup();
+    await persistAlerts(env, await make('Acme'), [warn, cap], NOW);
+    expect(mail[0].subject).toContain('Per-standard limit reached');
+    await persistAlerts(env, await make('Beta'), [warn, cap, streak], NOW);
+    expect(mail[1].subject).toContain('several days running');
+  });
+
+  it('still mails an alert it could not store', async () => {
+    const { db, env, mail, make } = await setup();
+    const partner = await make('Acme');
+    db.rows('DROP TABLE partner_alerts');
+    expect(await persistAlerts(env, partner, [info, warn], NOW)).toEqual([]);
+    expect(mail).toHaveLength(1);
+    expect(mail[0].text).toContain('48 of 60 (daily)');
   });
 
   it('fails soft on a broken mailer and a broken database', async () => {
@@ -172,19 +206,22 @@ describe('runDailyPartnerChecks', () => {
     disclose(db, b.id, YESTERDAY, 36, 'passage');
 
     const outcome = await runDailyPartnerChecks(env, NOW);
-    expect(outcome).toEqual({ alerts: 5, suspended: [] });
+    expect(outcome).toEqual({ alerts: 7, suspended: [] });
     expect(alertRows(db).map(r => [r.partner_id, r.day, r.kind]).sort()).toEqual([
       ['-', TODAY, 'auth_failures'],
       [a.id, YESTERDAY, 'quota_exhausted'],
       [a.id, YESTERDAY, 'shared_ip'],
+      // 36 of the 60 new passages a day, all from one standard whose cap is 25.
+      [b.id, YESTERDAY, 'budget_50:passage'],
+      [b.id, YESTERDAY, 'standard_cap_reached:passage'],
       [b.id, YESTERDAY, 'high_novelty:passage'],
       [b.id, YESTERDAY, 'shared_ip'],
     ].sort());
     const shared = alertRows(db).find(r => r.partner_id === a.id && r.kind === 'shared_ip');
     expect(JSON.parse(shared.detail).shared).toEqual([{ ip: '203.0.113.7', other_partners: ['Beta'] }]);
-    expect(mail).toHaveLength(5);
+    expect(mail).toHaveLength(6);
     expect((await runDailyPartnerChecks(env, NOW)).alerts).toBe(0);
-    expect(mail).toHaveLength(5);
+    expect(mail).toHaveLength(6);
   });
 
   it('suspends for a three-day illuminance streak once, and leaves a resume alone', async () => {
@@ -194,7 +231,8 @@ describe('runDailyPartnerChecks', () => {
     for (const [day, units] of [['2026-12-07', 32], ['2026-12-08', 40], [YESTERDAY, 33]]) disclose(db, a.id, day, units);
     for (const [day, units] of [['2026-12-07', 40], ['2026-12-08', 31], [YESTERDAY, 40]]) disclose(db, b.id, day, units);
 
-    expect(await runDailyPartnerChecks(env, NOW)).toEqual({ alerts: 1, suspended: [a.id] });
+    expect((await runDailyPartnerChecks(env, NOW)).suspended).toEqual([a.id]);
+    expect(alertRows(db).filter(r => r.kind === 'daily_budget_streak').map(r => r.partner_id)).toEqual([a.id]);
     expect((await getPartner(env, a.id)).status).toBe('suspended');
     expect((await getPartner(env, b.id)).status).toBe('active');
 
@@ -202,6 +240,43 @@ describe('runDailyPartnerChecks', () => {
     expect(await runDailyPartnerChecks(env, NOW + 20)).toEqual({ alerts: 0, suspended: [] });
     expect((await getPartner(env, a.id)).status).toBe('active');
   });
+
+  it('finds the budget crossings of that day which the inline alerts lost, once', async () => {
+    const { db, env, make } = await setup();
+    const a = await make('Alpha');
+    disclose(db, a.id, '2026-12-08', 9);
+    disclose(db, a.id, YESTERDAY, 1);
+    expect((await runDailyPartnerChecks(env, NOW)).alerts).toBe(1);
+    expect(alertRows(db)).toMatchObject([{ partner_id: a.id, day: YESTERDAY, kind: 'standard_cap_reached:illuminance', severity: 'critical' }]);
+    expect((await getPartner(env, a.id)).status).toBe('active');
+    // Full since yesterday is not news today.
+    disclose(db, a.id, TODAY, 1);
+    expect((await runDailyPartnerChecks(env, NOW)).alerts).toBe(0);
+  });
+
+  it.each([[false, 'suspended'], [true, 'active']])(
+    'tries a failed suspension again and corrects the alert (staff resumed since: %j)', async (resumed, expected) => {
+      const { db, env, mail, make } = await setup();
+      const a = await make('Alpha');
+      for (const day of ['2026-12-07', '2026-12-08', YESTERDAY]) disclose(db, a.id, day, 40);
+      db.rows('ALTER TABLE partner_audit RENAME TO away'); // suspendPartner writes both or neither
+      const streak = () => JSON.parse(alertRows(db).find(r => r.kind === 'daily_budget_streak').detail);
+      expect((await runDailyPartnerChecks(env, NOW)).suspended).toEqual([]);
+      expect(streak().auto_suspend_failed).toBe(true);
+      expect(mail.at(-1).text).toContain('FAILED');
+
+      db.rows('ALTER TABLE away RENAME TO partner_audit');
+      if (resumed) {
+        await suspendPartner(env, a.id, 'by hand', 'a@ies.org', NOW + 5);
+        await resumePartner(env, a.id, 'a@ies.org', NOW + 10);
+      }
+      await runDailyPartnerChecks(env, NOW + 20);
+      expect((await getPartner(env, a.id)).status).toBe(expected);
+      if (!resumed) {
+        expect(streak()).toMatchObject({ auto_suspended: true });
+        expect(streak()).not.toHaveProperty('auto_suspend_failed');
+      }
+    });
 
   it('runs the injected purge, and never throws', async () => {
     const { db, env } = await setup();

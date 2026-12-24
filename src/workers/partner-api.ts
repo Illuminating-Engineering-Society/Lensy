@@ -31,6 +31,7 @@ import {
   searchPassages, type RetrievalDeps,
 } from '../lib/partner-retrieval';
 import { authenticatePartner, touchKeyLastUsed } from '../lib/partner-store';
+import { isStagingRequest } from '../lib/sso';
 import { PARTNER_ERRORS, UNKNOWN_PARTNER_ID } from '../lib/partner-types';
 import type {
   BudgetMetaDTO, BudgetWindow, BudgetWindowDTO, CounterSnapshot, DisclosureKind, ErrorEnvelope,
@@ -48,11 +49,15 @@ const STANDARD_ID_MAX_CHARS = 100;
 const END_USER_MAX_CHARS = 128;
 /** The period of both ratelimit bindings (wrangler.toml). */
 const SHIELD_PERIOD_SECONDS = 60;
+/** Of the refusals behind a tripped shield, one in this many is written, counting for all of them. */
+const FLOOD_SAMPLE = 20;
 
 /** For tests only: the router in api.ts never passes it, and no request can. */
 export interface PartnerApiDeps {
   /** Epoch MILLISECONDS. */
   clock: () => number;
+  /** 0 ≤ n < 1, for the flood sampling. */
+  random?: () => number;
   /** undefined = the real search pipeline. */
   retrieval?: RetrievalDeps;
 }
@@ -264,7 +269,10 @@ interface Call {
   /** The decoded {standard_id} of the path; '' when it could not be decoded. */
   standardId: string;
   retrieval: RetrievalDeps | undefined;
-  /** What the caller asked, for the request log; set before it is validated. */
+  /**
+   * What the caller asked, for the request log. `filters` is set only once it has
+   * been validated: a caller could otherwise store any text there.
+   */
   asked: { query: string | null; filters: Record<string, unknown> | null };
   defer(work: Promise<unknown>): void;
 }
@@ -274,6 +282,7 @@ interface Answer {
   meta?: Pick<MetaDTO, 'budget' | 'next_cursor'>;
   /** Records returned, for the usage rollup. */
   results: number;
+  newRecords?: number;
   newUnits?: number;
   withheld?: number;
   perStandard?: StandardUsage[];
@@ -309,8 +318,8 @@ async function me({ env, url, auth, counters, now }: Call): Promise<Answer> {
 
 async function usage({ env, url, auth, now, asked }: Call): Promise<Answer> {
   const params = urlParams(url, ['days']);
-  asked.filters = params;
   const days = intParam(params.days, 'days', 1, 90, 30);
+  if (params.days !== undefined) asked.filters = { days };
   return { data: await available('usage', () => readUsage(env, auth.partner.id, days, now)), results: 0 };
 }
 
@@ -322,9 +331,7 @@ async function collections({ env, url, auth }: Call): Promise<Answer> {
 
 async function standards({ env, url, auth, asked }: Call): Promise<Answer> {
   const params = urlParams(url, ['collection', 'q', 'limit', 'cursor']);
-  const { q: rawQuery, ...filters } = params;
-  asked.query = rawQuery ?? null;
-  asked.filters = filters;
+  asked.query = params.q ?? null;
   const input = {
     collection: textParam(params.collection, 'collection'),
     q: textParam(params.q, 'q'),
@@ -333,6 +340,11 @@ async function standards({ env, url, auth, asked }: Call): Promise<Answer> {
   };
   const page = await available('catalogue', () => listStandards(env, auth, input));
   if (!page.ok) throw new Refusal(page.code);
+  asked.filters = {
+    collection: input.collection,
+    limit: params.limit === undefined ? undefined : input.limit,
+    cursor: input.cursor,
+  };
   return {
     data: page.data,
     meta: page.nextCursor ? { next_cursor: page.nextCursor } : {},
@@ -381,14 +393,17 @@ async function disclose<T extends { rank: number }>(
     if (!ledger.allowed.has(candidate.recordKey)) return withheldDTO(dto.rank);
     results++;
     const tally = perStandard.get(candidate.standardId)
-      ?? { standardId: candidate.standardId, kind, returns: 0, newUnits: 0 };
+      ?? { standardId: candidate.standardId, kind, returns: 0, newRecords: 0, newUnits: 0 };
     tally.returns++;
-    if (ledger.newKeys.has(candidate.recordKey)) tally.newUnits += candidate.units;
+    if (ledger.newKeys.has(candidate.recordKey)) {
+      tally.newRecords++;
+      tally.newUnits += candidate.units;
+    }
     perStandard.set(candidate.standardId, tally);
     return dto;
   });
 
-  const alerts = evaluateInlineAlerts(partner, ledger.before, ledger.after, kind);
+  const alerts = evaluateInlineAlerts(partner, ledger.before, ledger.after, kind, ledger.refusals);
   if (alerts.length > 0) defer(persistAlerts(env, partner, alerts, now));
 
   const withheld = records.length - results;
@@ -399,7 +414,8 @@ async function disclose<T extends { rank: number }>(
     remaining: { daily: daily.remaining, rolling_30d: rolling30d.remaining, coverage: coverage.remaining },
   };
   return {
-    data, meta: { budget }, results, withheld, newUnits: ledger.newUnits, perStandard: [...perStandard.values()],
+    data, meta: { budget }, results, withheld, perStandard: [...perStandard.values()],
+    newRecords: ledger.newKeys.size, newUnits: ledger.newUnits,
   };
 }
 
@@ -411,7 +427,6 @@ async function illuminanceSearch(call: Call): Promise<Answer> {
   const filters = body.filters === undefined
     ? {}
     : objectWith(body.filters, ['indoor_outdoor', 'standard_id', 'lighting_zone'], 'filters', 'filters.');
-  asked.filters = { ...filters, units: body.units, limit: body.limit };
 
   const query = searchQuery(body.query);
   const { indoor_outdoor: indoorOutdoor, lighting_zone: lightingZone } = filters;
@@ -434,6 +449,14 @@ async function illuminanceSearch(call: Call): Promise<Answer> {
     units: units as IlluminanceUnits,
     limit: bodyLimit(body.limit, 3),
   };
+  // Only what the caller gave, not the defaults.
+  asked.filters = {
+    indoor_outdoor: indoorOutdoor,
+    standard_id: input.filters.standardId,
+    lighting_zone: zone,
+    units: body.units === undefined ? undefined : input.units,
+    limit: body.limit === undefined ? undefined : input.limit,
+  };
   return disclose(call, 'illuminance',
     await available('search', () => searchIlluminance(env, auth, input, call.retrieval)));
 }
@@ -446,12 +469,15 @@ async function passageSearch(call: Call): Promise<Answer> {
   const filters = body.filters === undefined
     ? {}
     : objectWith(body.filters, ['standard_id'], 'filters', 'filters.');
-  asked.filters = { ...filters, limit: body.limit };
 
   const input = {
     query: searchQuery(body.query),
     filters: { standardId: standardFilter(filters.standard_id) },
     limit: bodyLimit(body.limit, 5),
+  };
+  asked.filters = {
+    standard_id: input.filters.standardId,
+    limit: body.limit === undefined ? undefined : input.limit,
   };
   return disclose(call, 'passage',
     await available('search', () => searchPassages(env, auth, input, call.retrieval)));
@@ -504,7 +530,17 @@ async function shieldTripped(limiter: RateLimit | undefined, key: string): Promi
   }
 }
 
-const isLocal = (url: URL): boolean => url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+/**
+ * Is this a hostname the API answers on? In production only the canonical one
+ * and staging. The Worker also answers on *.workers.dev, where the zone's WAF
+ * and rate rules do not apply, and a preview or forgotten route is no place to
+ * accept keys. Elsewhere the app's own rule holds, which lets localhost through.
+ */
+function isApiHost(url: URL, method: string, env: Env): boolean {
+  if (env.ENVIRONMENT !== 'production') return canonicalRedirect(url, method, env) === null;
+  return isStagingRequest(url.toString())
+    || url.hostname === (env.LENSY_CANONICAL_HOST ?? '').trim().toLowerCase();
+}
 
 async function handle(
   request: Request, env: Env, ctx: ExecutionContext, url: URL, deps: PartnerApiDeps, requestId: string,
@@ -512,8 +548,8 @@ async function handle(
   // Dark, and on a host that is not the API's: nothing is here. Never a
   // redirect, which would invite the client to send its key a second time.
   if (env.PARTNER_API !== 'on') throw new Refusal('not_found');
-  if (canonicalRedirect(url, request.method, env) !== null) throw new Refusal('not_found');
-  if (env.ENVIRONMENT === 'production' && url.protocol !== 'https:' && !isLocal(url)) {
+  if (!isApiHost(url, request.method, env)) throw new Refusal('not_found');
+  if (env.ENVIRONMENT === 'production' && url.protocol !== 'https:') {
     throw new Refusal('invalid_request', { message: 'Use https. Replace any key sent over plain http.' });
   }
 
@@ -534,23 +570,33 @@ async function handle(
     }));
   };
 
+  // Every such refusal is a D1 write, which a flood must not be able to buy one
+  // for one. Within the shield all are recorded; behind it a sample stands for
+  // the rest, so the daily auth_failures check still sees the size of it.
+  const recordRefusal = (partnerId: string, code: PartnerErrorCode, flooding: boolean): void => {
+    if (flooding && (deps.random ?? Math.random)() * FLOOD_SAMPLE >= 1) return;
+    defer(recordRejected(env, partnerId, endpoint, code, now, flooding ? FLOOD_SAMPLE : 1));
+  };
+
   // ── Who is calling ─────────────────────────────────────────────────────────
   const auth = await authenticatePartner(env, request, now);
   if (!auth.ok) {
     if (auth.code === 'service_unavailable') throw new Refusal(auth.code);
-    // Recorded under what was wrong with the key even when the shield answers
-    // 429, so that the daily auth_failures check counts all of them.
-    defer(recordRejected(env, auth.partnerId ?? UNKNOWN_PARTNER_ID, endpoint, auth.code, now));
-    if (await shieldTripped(env.PARTNER_AUTH_LIMITER, ip ?? 'unknown')) {
+    // Asked only now: the limiter counts every call it is asked about, and a
+    // partner whose key works must not use up the allowance for guessing.
+    const flooding = await shieldTripped(env.PARTNER_AUTH_LIMITER, ip ?? 'unknown');
+    // Under what was wrong with the key, also when the answer is 429.
+    recordRefusal(auth.partnerId ?? UNKNOWN_PARTNER_ID, auth.code, flooding);
+    if (flooding) {
       return refuse(requestId, new Refusal('rate_limited'), { 'Retry-After': String(SHIELD_PERIOD_SECONDS) });
     }
-    throw new Refusal(auth.code);
+    throw new Refusal(auth.code, { message: auth.message });
   }
   const { partner, key } = auth.ctx;
   defer(touchKeyLastUsed(env, key, ip, now));
 
   if (await shieldTripped(env.PARTNER_RATE_LIMITER, key.id)) {
-    defer(recordRejected(env, partner.id, endpoint, 'rate_limited', now));
+    recordRefusal(partner.id, 'rate_limited', true);
     return refuse(requestId, new Refusal('rate_limited'), {
       ...rateHeaders({ limit: partner.ratePerMinute, remaining: 0, resetAt: (Math.floor(now / 60) + 1) * 60 }),
       'Retry-After': String(SHIELD_PERIOD_SECONDS),
@@ -602,6 +648,7 @@ async function handle(
     query: asked.query,
     filters: asked.filters,
     results: answer?.results ?? 0,
+    newRecords: answer?.newRecords ?? 0,
     newUnits: answer?.newUnits ?? 0,
     withheld: answer?.withheld ?? 0,
     ip,

@@ -164,7 +164,11 @@ async function listView(env: Env, now: number): Promise<Response> {
         `SELECT partner_id, COUNT(*) AS n FROM partner_keys
          WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?) GROUP BY partner_id`,
       ).bind(now),
-      env.DB.prepare('SELECT partner_id, MAX(ts) AS ts FROM partner_requests GROUP BY partner_id'),
+      // One index lookup per partner; GROUP BY would read the whole request log.
+      env.DB.prepare(
+        `SELECT id AS partner_id, (SELECT MAX(ts) FROM partner_requests r WHERE r.partner_id = p.id) AS ts
+         FROM partners p`,
+      ),
       env.DB.prepare(
         'SELECT partner_id, COUNT(*) AS n FROM partner_alerts WHERE acknowledged_at IS NULL GROUP BY partner_id',
       ),
@@ -181,7 +185,7 @@ async function listView(env: Env, now: number): Promise<Response> {
         requestsMonth: Number(usageBy.get(partner.id)?.month ?? 0),
         budgetPct: { illuminance: budgetPct(budgets.illuminance), passage: budgetPct(budgets.passage) },
         activeKeys: Number(keysBy.get(partner.id)?.n ?? 0),
-        lastCallAt: callsBy.has(partner.id) ? Number(callsBy.get(partner.id)!.ts) : null,
+        lastCallAt: (callsBy.get(partner.id)?.ts as number | null | undefined) ?? null,
         openAlerts: Number(alertsBy.get(partner.id)?.n ?? 0),
       };
     }));
@@ -349,7 +353,7 @@ async function usageView(env: Env, url: URL, partner: Partner, now: number): Pro
   const [usage, byStandard] = await Promise.all([
     readUsage(env, partner.id, days, now),
     env.DB.prepare(
-      `SELECT standard_id, kind, SUM(returns) AS returns, SUM(new_units) AS new_records
+      `SELECT standard_id, kind, SUM(returns) AS returns, SUM(new_records) AS new_records
        FROM partner_usage_standard_daily WHERE partner_id = ? AND day BETWEEN ? AND ?
        GROUP BY standard_id, kind ORDER BY SUM(returns) DESC, standard_id, kind`,
     ).bind(partner.id, addDays(today, 1 - days), today).all(),
@@ -372,7 +376,7 @@ async function coverageView(env: Env, partner: Partner, now: number): Promise<Re
     getBudgetStatus(env, partner, now),
     env.DB.prepare(
       `SELECT Standard AS standard_id, COUNT(*) AS n FROM applications
-       WHERE Active = 1 AND Standard IN (
+       WHERE +Active = 1 AND Standard IN (
          SELECT standard_id FROM partner_disclosures WHERE partner_id = ? AND first_seen_day >= ?)
        GROUP BY Standard`,
     ).bind(partner.id, partner.coverageSince).all<{ standard_id: string; n: number }>(),

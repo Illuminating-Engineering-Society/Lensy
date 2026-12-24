@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS partners (
   coverage_since        TEXT NOT NULL,           -- YYYY-MM-DD; moved only by an audited reset
   auto_suspend          INTEGER NOT NULL DEFAULT 1 CHECK (auto_suspend IN (0, 1)),
   agreement_ref         TEXT,
-  agreement_ends        TEXT,                    -- YYYY-MM-DD, informational
+  agreement_ends        TEXT,                    -- YYYY-MM-DD, last day (UTC) keys work
   notes                 TEXT,
   created_at            INTEGER NOT NULL,
   created_by            TEXT,
@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS partner_usage_daily (
   requests    INTEGER NOT NULL DEFAULT 0,
   errors      INTEGER NOT NULL DEFAULT 0,
   results     INTEGER NOT NULL DEFAULT 0,
+  new_records INTEGER NOT NULL DEFAULT 0,        -- a merged limit pair is 1 record, 2 units
   new_units   INTEGER NOT NULL DEFAULT 0,
   withheld    INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (partner_id, day, endpoint)
@@ -174,6 +175,7 @@ CREATE TABLE IF NOT EXISTS partner_usage_standard_daily (
   standard_id  TEXT NOT NULL,
   kind         TEXT NOT NULL CHECK (kind IN ('illuminance', 'passage')),
   returns      INTEGER NOT NULL DEFAULT 0,       -- records returned, new or repeat
+  new_records  INTEGER NOT NULL DEFAULT 0,
   new_units    INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (partner_id, day, standard_id, kind)
 ) WITHOUT ROWID;

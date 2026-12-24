@@ -20,10 +20,10 @@ const ROWS = [
   { code: 'RP1020_0003', App: 'Warehouses', App_s1: 'Bulk', Hor_Lux: 50, Hor_Fc: 5, score: 0.3 },
 ];
 
-async function setup(vars = {}) {
+async function setup(vars = {}, { scopes = ['illuminance'], extraMatches = [] } = {}) {
   const matches = ROWS.map(({ code, score }) => ({
     id: code, score, metadata: { chunk_type: 'application', application_code: code, standard_code: 'RP-10-20' },
-  }));
+  })).concat(extraMatches);
   const env = {
     PARTNER_API: 'on',
     ENVIRONMENT: 'production',
@@ -45,7 +45,7 @@ async function setup(vars = {}) {
     ...vars,
   };
   const partner = await createPartner(
-    env, { name: 'Light Co', preset: 'standard', scopes: ['illuminance'] }, 'staff', nowSeconds(),
+    env, { name: 'Light Co', preset: 'standard', scopes }, 'staff', nowSeconds(),
   );
   const { token } = await createKey(env, partner.id, { label: 'prod' }, 'staff', nowSeconds());
 
@@ -55,7 +55,7 @@ async function setup(vars = {}) {
     await Promise.all(pending);
     return response;
   };
-  const search = body => fetchWorker(SEARCH, {
+  const search = (body, path = SEARCH) => fetchWorker(path, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.9' },
     body: JSON.stringify(body),
@@ -139,6 +139,43 @@ describe('Partner API through the Worker', () => {
     ]);
     expect(env.DB.rows("SELECT name FROM sqlite_master WHERE name = 'search_log'")).toHaveLength(1);
     expect(env.DB.rows('SELECT COUNT(*) AS n FROM search_log')).toEqual([{ n: 0 }]);
+  });
+});
+
+describe('passages through the Worker', () => {
+  const chunk = (id, page, text, score) => ({
+    id: `RP-10-20-chunk-${id}`, score, metadata: {
+      chunk_type: 'text', standard_id: 'RP-10-20', standard_code: 'RP-10-20', page_number: page, section: '3.2', excerpt_text: text,
+    },
+  });
+  const PROSE = 'Glare is reduced when the luminance of the source is kept low relative to its surroundings.';
+
+  it('serves prose with exactly the contract\'s members, and no table fragment', async () => {
+    const { env, search } = await setup({}, {
+      scopes: ['passages', 'illuminance'],
+      extraMatches: [
+        chunk(1, 9, 'Sorting A M P 300 lx @ 0.76 m 30 fc @ 2.5 ft Avg 3:1 Avg:Min L 75 lx @ 1.22 m', 0.95),
+        chunk(2, 4, `On the page of a table. ${PROSE}`, 0.93), // the page of ROWS
+        chunk(42, 12, PROSE, 0.87654),
+      ],
+    });
+    env.DB.rows("UPDATE standards SET vitrium_web_url = 'https://view.protectedpdf.com/AbC123', title = 'Common Applications'");
+    const response = await search({ query: 'glare' }, '/api/partner/v1/passages/search');
+    const text = await response.text();
+    expect(response.status, text).toBe(200);
+    const { data, meta } = JSON.parse(text);
+    expect(data).toEqual([{
+      passage_id: expect.stringMatching(/^rec_[A-Za-z0-9_-]+$/), rank: 1, text: PROSE, truncated: false, formula_omitted: false,
+      section: '3.2',
+      source: {
+        standard_id: 'RP-10-20', designation: 'ANSI/IES RP-10-20', title: 'Common Applications', page: 12,
+        url: 'https://lighting.ies.org/AbC123#page=12', citation: expect.stringContaining('RP-10-20'),
+      },
+    }]);
+    expect(meta.budget.limited).toBe(false);
+    expect(text).not.toMatch(/chunk|"score"|0\.87654|protectedpdf|RP1020_/);
+    expect(env.DB.rows('SELECT kind, units FROM partner_disclosures')).toEqual([{ kind: 'passage', units: 1 }]);
+    expect(env.VECTORIZE_DEPRECATED.query).not.toHaveBeenCalled();
   });
 });
 

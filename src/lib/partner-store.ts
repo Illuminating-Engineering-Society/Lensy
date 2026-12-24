@@ -243,6 +243,12 @@ const calendarDay = (value: unknown, field: string): string | null => {
 
 const MAX_COUNT = 100_000_000;
 const quota = integer(0, MAX_COUNT);
+/**
+ * The limit of PARTNER_RATE_LIMITER in wrangler.toml, which sheds a key's
+ * traffic before the quota is looked at: a higher number here would be promised
+ * to the partner in /me and never honoured.
+ */
+export const MAX_RATE_PER_MINUTE = 600;
 const units = integerOrUnlimited(0, MAX_COUNT);
 
 const FIELD_RULES: Readonly<Record<Exclude<keyof PartnerPatch, 'preset'>, FieldRule>> = {
@@ -279,7 +285,7 @@ const FIELD_RULES: Readonly<Record<Exclude<keyof PartnerPatch, 'preset'>, FieldR
   agreementRef: { column: 'agreement_ref', toColumn: optionalText(200) },
   agreementEnds: { column: 'agreement_ends', toColumn: calendarDay },
   notes: { column: 'notes', toColumn: optionalText(4000) },
-  ratePerMinute: { column: LIMIT_COLUMNS.ratePerMinute, toColumn: quota },
+  ratePerMinute: { column: LIMIT_COLUMNS.ratePerMinute, toColumn: integer(0, MAX_RATE_PER_MINUTE) },
   dailyRequests: { column: LIMIT_COLUMNS.dailyRequests, toColumn: quota },
   monthlyRequests: { column: LIMIT_COLUMNS.monthlyRequests, toColumn: quota },
   illumDailyNew: { column: LIMIT_COLUMNS.illumDailyNew, toColumn: units },
@@ -417,6 +423,12 @@ export async function createPartner(
     created_at: now, created_by: actor, updated_at: now, updated_by: actor,
   })) columns.set(column, value);
 
+  // Everything the creator chose, under the column names an update's diff uses.
+  // From the validated overrides, so the salt cannot be among them.
+  const limitColumns = new Set(Object.values(LIMIT_COLUMNS));
+  const chosen = Object.fromEntries([...overrides]
+    .filter(([column, value]) => value !== null && !limitColumns.has(column)));
+
   const names = [...columns.keys()];
   try {
     await withPartnerTables(() => env.DB.batch([
@@ -425,6 +437,9 @@ export async function createPartner(
       ).bind(...columns.values()),
       auditStatement(env, id, 'partner.create', actor, {
         name: columns.get('name'), slug, preset, scopes: columns.get('scopes'),
+        // 1 is the column's default when the creator did not say.
+        auto_suspend: 1,
+        ...chosen,
         limits: Object.fromEntries(LIMIT_FIELDS.map(f => [f, columns.get(LIMIT_COLUMNS[f])])),
       }, now),
     ]));
@@ -736,10 +751,21 @@ export type PartnerAuthResult =
       code: AuthFailureCode;
       /** Whose key id was presented, for the rollup. Internal — not for the response. */
       partnerId?: string;
+      /** For the response, in place of the code's general message. */
+      message?: string;
     };
 
-function refuse(code: AuthFailureCode, partnerId?: string): PartnerAuthResult {
-  return { ok: false, status: PARTNER_ERRORS[code].status, code, ...(partnerId ? { partnerId } : {}) };
+function refuse(code: AuthFailureCode, partnerId?: string, message?: string): PartnerAuthResult {
+  return {
+    ok: false, status: PARTNER_ERRORS[code].status, code,
+    ...(partnerId ? { partnerId } : {}), ...(message ? { message } : {}),
+  };
+}
+
+/** Good through the last day named, in UTC. A date that cannot be read has passed. */
+function agreementEnded({ agreementEnds }: Partner, now: number): boolean {
+  if (agreementEnds === null) return false;
+  return !/^\d{4}-\d{2}-\d{2}$/.test(agreementEnds) || utcDay(now) > agreementEnds;
 }
 
 /** Compared against when the key id is unknown, so that path does the same work. */
@@ -779,6 +805,10 @@ export async function authenticatePartner(
     // `!(now < …)` rather than `now >= …`: an unreadable expiry counts as expired.
     if (key.expiresAt !== null && !(now < key.expiresAt)) return refuse('invalid_key', partner.id);
     if (partner.status !== 'active') return refuse('partner_suspended', partner.id);
+    if (agreementEnded(partner, now)) {
+      return refuse('partner_suspended', partner.id, 'The agreement for this account has ended. Contact IES.');
+    }
+    // With an allowlist, a request without CF-Connecting-IP is refused too.
     if (!ipInCidrList(request.headers.get('cf-connecting-ip'), partner.ipAllowlist)) {
       return refuse('ip_not_allowed', partner.id);
     }
