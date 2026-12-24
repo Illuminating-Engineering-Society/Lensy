@@ -48,7 +48,7 @@
  *      standard:       'RP-9-20',        // exact Standard field value
  *      tm24_eligible:  boolean,
  *    },
- *    limit:            number,           // default 10, max 30
+ *    limit:            number,           // default 10, max 200 (MAX_LIMIT — the page asks for the whole pool)
  *    units:            'lux'|'fc'|'both' // default 'both'
  *  }
  *
@@ -322,6 +322,15 @@ const NO_STRONG_MATCH_MESSAGE =
 
 // ─── Entry Point ──────────────────────────────────────────────────────────────
 
+/**
+ * May this request use the `debug` body flag? Only IES staff: the staff bearer
+ * (scripts/verify-feedback.js sends it) or a staff session — see
+ * `isStaffSession` in workers/session.ts.
+ */
+export function debugAllowed(body: { debug?: unknown } | null | undefined, grant: { staff: boolean }): boolean {
+  return body?.debug === true && grant.staff === true;
+}
+
 export async function handleSearch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   // ── Rate limiting (Workers Rate Limiting binding; fail-open) ──────────────
   // Protects the Workers AI budget from abusive clients. Keyed by client IP.
@@ -375,6 +384,11 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
   const tier = grant.tier;
   // A member ('lite') and a free account ('guest') search alike (10/16/26).
   const isLite = isNonSubscriberTier(tier);
+
+  // `debug` skips the response and AI caches and attaches pipeline diagnostics.
+  // Staff only: for anyone else it was a way to force a fresh AI run on every
+  // request. Ignored, not refused — the search simply runs as a normal one.
+  const debug = debugAllowed(body, grant);
 
   if (!query || typeof query !== 'string' || !query.trim()) {
     return jsonResponse({ error: 'query is required' }, 400);
@@ -598,7 +612,7 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
   // given key therefore always resolves to the same answer.
   // debug requests bypass the cache entirely: they must observe the live
   // pipeline, and their _depDbg payload must never be served to real users.
-  const cachedPayload = body.debug ? null : await getCachedSearch(kv, cacheKey);
+  const cachedPayload = debug ? null : await getCachedSearch(kv, cacheKey);
   if (cachedPayload) {
     // Cache hits are logged too — staff analytics must see every query, not
     // only the ones that missed the cache.
@@ -763,7 +777,7 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
   // "Extent of the changes" judgement needs (client DO109).
   let familyEditions: FamilyEdition[] = [];
   if (isVersionComparison) {
-    depDbg = body.debug ? {} : null;
+    depDbg = debug ? {} : null;
     const family = comparisonFamily(mergedFilters, searchQuery);
     const editions = family ? await loadFamilyEditions(env, family) : [];
     familyEditions = editions;
@@ -1064,7 +1078,7 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
           const aiKey = await buildAISummaryCacheKey(
             dataVersion, `${aiMode}:${answerStyle}:${queryLang.language}`, rawQuery, resultCodes,
           );
-          const cached = body.debug ? null : await getCachedAISummary(kv, aiKey);
+          const cached = debug ? null : await getCachedAISummary(kv, aiKey);
           if (cached) return cached;
           // Generated from the ENGLISH interpretation — the client measured that
           // citations are best in English — then translated back into the
@@ -1122,7 +1136,7 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
           // that FAILED (requested but not applied — no `language` on the
           // summary) is treated the same way: caching it would pin an English
           // answer under this language's key for the TTL.
-          const cacheable = !body.debug && !localized.degraded
+          const cacheable = !debug && !localized.degraded
             && (!queryLang.translated || localized.language === queryLang.language);
           if (cacheable && ctx?.waitUntil) ctx.waitUntil(putCachedAISummary(kv, aiKey, localized));
           else if (cacheable) await putCachedAISummary(kv, aiKey, localized);
@@ -1438,7 +1452,7 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
   // one flaky "NO" would otherwise pin an empty result set — and the message that
   // the standards cannot answer this — on a real lighting question for 24 hours,
   // with no way for the reader to clear it by retrying.
-  const skipCache = body.debug || outOfScope
+  const skipCache = debug || outOfScope
     || (includeAISummary && (aiSummary as { degraded?: boolean } | null)?.degraded === true)
     // A requested translation that fell back to English (transient model
     // failure) must be retried, not pinned for 24h under this query's key.

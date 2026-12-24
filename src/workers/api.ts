@@ -8,8 +8,11 @@
  *   GET  /api/preferences
  *   PUT  /api/preferences
  *   GET  /api/applications/names   (hierarchy names for the search auto-suggest)
- *   GET  /api/applications/:code
- *   GET  /api/standards
+ *   GET  /api/applications         (STAFF ONLY — the raw illuminance rows)
+ *   GET  /api/applications/:code   (STAFF ONLY)
+ *   GET  /api/standards            (public catalogue list)
+ *   GET  /api/standards/:id        (catalogue fields; the stored row for staff only)
+ *   GET  /api/standards/:id/outline
  *
  *   POST   /api/projects
  *   GET    /api/projects
@@ -38,7 +41,7 @@ import {
 import { handleEvent } from './events';
 import { handlePreferences } from './preferences';
 import { handleAdminUsers } from './users';
-import { handleAuthMe, handleDevLogin, requireReadAccess, requireCorpusAccess, resolveRequestTier } from './session';
+import { handleAuthMe, handleDevLogin, requireReadAccess, requireCorpusAccess, requireAdminAccess, resolveRequestTier } from './session';
 import { buildLoginUrl, buildLogoutUrl, getSsoState, isStagingRequest } from '../lib/sso';
 import {
   normalizeSavedItem, savedItemCodes, newShareToken, CSV_COLUMNS, csvCell, csvRowFor,
@@ -355,11 +358,14 @@ export default {
       }
 
       if (path.startsWith('/api/applications')) {
-        // The raw illuminance dataset — this IS the Illuminance Tables content,
-        // which LensyLite excludes and a 'none' visitor has no claim to. No
-        // page in src/frontend calls it, so gating it to 'full' costs the UI
-        // nothing; without this it was a way around the tables block.
-        const denied = await requireCorpusAccess(request, env, 'full');
+        // The raw illuminance dataset, row by row — STAFF ONLY (an
+        // administrator's session, or the staff bearer the verify scripts
+        // send). It used to be open to any `full` session, which let one
+        // ordinary subscription enumerate the whole table by filtering on
+        // standard, or by walking the sequential row codes: exactly the bulk
+        // access the Partner API meters. No page in src/frontend calls it —
+        // members reach illuminance rows through /api/search only.
+        const denied = await requireAdminAccess(request, env);
         if (denied) return withCors(denied);
         return withCors(await handleApplications(request, env, url));
       }
@@ -494,7 +500,7 @@ function decodePathSegment(segment: string | undefined): string | undefined {
  * GET /api/applications/names — every current row's hierarchy, for the search
  * box's "Illuminance Recommendations" suggestions (Dan, Teams 11/11/26).
  * Names only, never a value. Routed apart from the rest of /api/applications
- * (which stays `full`-only): a Non-Subscriber sees the names padlocked (Dan,
+ * (which is staff-only): a Non-Subscriber sees the names padlocked (Dan,
  * 11/14/26 #4) and receives them without row codes. A demoted edition's rows
  * are excluded by the standard's status as well as by Active (the RP-4-20+E1
  * lesson).
@@ -663,6 +669,33 @@ async function handleIlluminanceTables(env: Env, url: URL): Promise<Response> {
   return json({ standards });
 }
 
+/**
+ * The catalogue columns: what the store already publishes about a standard.
+ * The ONLY `standards` columns a non-staff caller is ever sent as a row — the
+ * public list and the per-standard route both select exactly these.
+ */
+const STANDARD_CATALOGUE_COLUMNS =
+  'id, title, full_designation, year, status, vitrium_web_url, page_count,' +
+  ' description, author, collection, thumbnail_url, buy_url, elearning_json,' +
+  ' published_date';
+
+/** One catalogue row as the API serves it. */
+function catalogueEntry(s: Record<string, any>, origin: string) {
+  return {
+    ...s,
+    // The "Read" link opens the branded Library host, not Vitrium's own —
+    // see src/lib/library-url.js.
+    vitrium_web_url: toLibraryUrlOrNull(s.vitrium_web_url),
+    // Covers rendered at ingest are stored as "/api/covers/<id>" (and LS-1's
+    // as "/assets/…"); absolute here so the list renders off-site too — the
+    // IES-HQ shortcode on ies.org resolved them against ies.org (Shane,
+    // 2026-11-02: broken images).
+    thumbnail_url: absoluteUrlOrNull(s.thumbnail_url, origin),
+    committee: resolveCommittee(s.author),
+    elearning: parseElearning(s.elearning_json),
+  };
+}
+
 async function handleStandards(request: Request, env: Env, url: URL): Promise<Response> {
   const parts = url.pathname.split('/').filter(Boolean);
   // url.pathname is percent-ENCODED. Standard ids carry errata suffixes with a
@@ -687,10 +720,7 @@ async function handleStandards(request: Request, env: Env, url: URL): Promise<Re
     // YYYY-MM-DD; `year` beside it is the EDITION label read off the
     // designation, so the two disagree legitimately on a reaffirmed printing.
     const result = await env.DB.prepare(
-      'SELECT id, title, full_designation, year, status, vitrium_web_url, page_count,' +
-      ' description, author, collection, thumbnail_url, buy_url, elearning_json,' +
-      ' published_date' +
-      ` FROM standards${where} ORDER BY id`
+      `SELECT ${STANDARD_CATALOGUE_COLUMNS} FROM standards${where} ORDER BY id`
     ).all<Record<string, any>>();
     // Which documents an IES member may open without a subscription — the same
     // set a Non-Subscriber's search is scoped to (search.ts), so List Standards
@@ -701,28 +731,11 @@ async function handleStandards(request: Request, env: Env, url: URL): Promise<Re
     // Resolve the committee here rather than in the browser, so the ToC and the
     // result cards credit and link it identically (DO34).
     const standards = (result.results || []).map(s => ({
-      ...s,
+      ...catalogueEntry(s, url.origin),
       lighting_science: lighting.has(s.id),
-      // The "Read" link opens the branded Library host, not Vitrium's own —
-      // see src/lib/library-url.js.
-      vitrium_web_url: toLibraryUrlOrNull(s.vitrium_web_url),
-      // Covers rendered at ingest are stored as "/api/covers/<id>" (and LS-1's
-      // as "/assets/…"); absolute here so the list renders off-site too — the
-      // IES-HQ shortcode on ies.org resolved them against ies.org (Shane,
-      // 2026-11-02: broken images).
-      thumbnail_url: absoluteUrlOrNull(s.thumbnail_url, url.origin),
-      committee: resolveCommittee(s.author),
-      elearning: parseElearning(s.elearning_json),
     }));
     return json({ standards });
   }
-
-  // GET /api/standards/:id
-  const standard = await env.DB.prepare(
-    'SELECT * FROM standards WHERE id = ?'
-  ).bind(id).first<Record<string, any>>();
-
-  if (!standard) return json({ error: 'Standard not found' }, 404);
 
   // ── GET /api/standards/:id/outline — the table of contents (client DO082) ──
   // "Provide easy access to TOC for each document … even if the user is on
@@ -735,6 +748,13 @@ async function handleStandards(request: Request, env: Env, url: URL): Promise<Re
   // section-title map, which gives the same headings without pages. Saying WHICH
   // is what lets the page explain why the links are missing.
   if (decodePathSegment(parts[3]) === 'outline') {
+    // Only the columns the outline is built from — never the stored row.
+    const standard = await env.DB.prepare(
+      'SELECT id, title, full_designation, page_count, vitrium_web_url,' +
+      ' outline_json, sections_json, page_labels_json FROM standards WHERE id = ?'
+    ).bind(id).first<Record<string, any>>();
+    if (!standard) return json({ error: 'Standard not found' }, 404);
+
     const indexed = parseOutline(standard.outline_json);
     const outline = indexed.length > 0
       ? indexed
@@ -759,9 +779,32 @@ async function handleStandards(request: Request, env: Env, url: URL): Promise<Re
       })),
     });
   }
-  return json({
-    standard: { ...standard, vitrium_web_url: toLibraryUrlOrNull(standard.vitrium_web_url) },
-  });
+
+  // ── GET /api/standards/:id ────────────────────────────────────────────────
+  // A session (any tier) gets the CATALOGUE fields — the same columns the
+  // public list publishes — by explicit allowlist. This used to be `SELECT *`:
+  // it handed any signed-in account the storage identifiers (r2_key,
+  // vitrium_doc_id, lease_addon_doc_ids) and the extracted content columns
+  // (pages_json, tables_json, statements_json …). No page in src/frontend
+  // calls this route; a new column must be added to the allowlist on purpose.
+  //
+  // The stored row is for STAFF only (an administrator's session or the staff
+  // bearer): scripts/verify-ingest.js and verify-feedback.js read chunk_count,
+  // sections_json and reference_markers_json from it, and rely on `*` to
+  // survive a migration that is behind the deployed Worker.
+  const staff = (await requireAdminAccess(request, env)) === null;
+  if (staff) {
+    const row = await env.DB.prepare('SELECT * FROM standards WHERE id = ?')
+      .bind(id).first<Record<string, any>>();
+    if (!row) return json({ error: 'Standard not found' }, 404);
+    return json({ standard: { ...row, vitrium_web_url: toLibraryUrlOrNull(row.vitrium_web_url) } });
+  }
+
+  const standard = await env.DB.prepare(
+    `SELECT ${STANDARD_CATALOGUE_COLUMNS} FROM standards WHERE id = ?`
+  ).bind(id).first<Record<string, any>>();
+  if (!standard) return json({ error: 'Standard not found' }, 404);
+  return json({ standard: catalogueEntry(standard, url.origin) });
 }
 
 // ─── Projects Handlers ────────────────────────────────────────────────────────
