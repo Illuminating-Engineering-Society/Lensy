@@ -104,7 +104,11 @@ Read these documents in order, or jump to what you need:
 ### Scope
 - **MVP: 12 weeks** - Search, projects, exports, AI summaries
 - **Phase 2: Collaboration** - Team projects, sharing, version comparison
-- **Phase 3: External API** - Third-party partner access (LightStanza, etc.)
+- **Phase 3: External API** - Third-party partner access (LightStanza, etc.). Built as Partner API v1; it ships switched off (see below).
+
+### Partner API (v1)
+
+IES Lens has a server-to-server Partner API (v1) at `https://lens.ies.org/api/partner/v1` for licensed partners, who get standards catalogue, outlines, definitions, illuminance values and passages under a per-partner key, licence, and request and disclosure budgets. It is built and ships switched off (`PARTNER_API = "off"`), so no partner can connect until staff apply migration 0034, deploy, and switch it on. Start with the [overview](docs/PARTNER_API_OVERVIEW.md), then the [API reference](docs/PARTNER_API.md), the [operations runbook](docs/PARTNER_API_OPERATIONS.md), and the [OpenAPI description](docs/partner-api-v1.openapi.yaml).
 
 ---
 

@@ -27,6 +27,7 @@
     "src/lib/embeddings.*",
     "src/lib/references.*",
     "src/lib/illuminance-fields.*",
+    "src/lib/partner-*.ts",
     "src/types.ts",
     "worker-configuration.d.ts",
     "worker-env.d.ts"

@@ -26,6 +26,9 @@
  *   POST   /api/projects/saved-status
  *
  *   GET    /api/projects/:id/export
+ *
+ *   /api/partner/v1/*              (Partner API — workers/partner-api.ts)
+ *   /api/admin/partners*           (its staff side — workers/partners-admin.ts)
  */
 
 import { handleSearch, liteAllowedStandards } from './search';
@@ -63,6 +66,10 @@ import { handleAdminPurchases, handleAdminPurchasesCsv } from './purchases-admin
 import { sendLeaseExpiryReminders } from './lease-reminders';
 import { refreshTrendingTopics } from '../lib/trending-topics';
 import { handleAdminHelpPages, runHelpIndexRefresh } from './help';
+import { handlePartnerApi } from './partner-api';
+import { handlePartnersAdmin } from './partners-admin';
+import { runDailyPartnerChecks } from '../lib/partner-anomaly';
+import { purgeOldRequests } from '../lib/partner-metering';
 
 // Where lens.ies.org/feedback sends the reader. The `FEEDBACK_FORM_URL` var
 // overrides it, so moving the form to another platform is a config change.
@@ -85,13 +92,22 @@ const CORS_HEADERS = {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    // ── Partner API (2026-12) ─────────────────────────────────────────────
+    // Before everything else, and terminal. Before the preflight, because it is
+    // server-to-server and must never answer a browser with CORS headers; before
+    // the canonical redirect, because a redirect would have the client send its
+    // key again. 404 unless PARTNER_API is "on".
+    if (path === '/api/partner' || path.startsWith('/api/partner/')) {
+      return handlePartnerApi(request, env, ctx, url);
+    }
+
     // CORS preflight
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
-
-    const url = new URL(request.url);
-    const path = url.pathname;
 
     // ── Canonical hostname (client 9/25/26 DO#1: lensy.ies.org → lens.ies.org) ──
     // Once LENSY_CANONICAL_HOST is set, the old hostname redirects to the new
@@ -294,6 +310,11 @@ export default {
         return withCors(await handleAdminPurchases(request, env, url));
       }
 
+      // ── Admin: Partner API accounts, keys, limits and usage (2026-12) ─────
+      if (path === '/api/admin/partners' || path.startsWith('/api/admin/partners/')) {
+        return withCors(await handlePartnersAdmin(request, env, url));
+      }
+
       // ── Admin: invited-users dashboard backend ───────────────────────────
       if (path === '/api/admin/users' || path.startsWith('/api/admin/users/')) {
         return withCors(await handleAdminUsers(request, env, url));
@@ -416,6 +437,8 @@ export default {
       refreshTrendingTopics(env).then(r => console.log('trending topics:', r ? `${r.topics.length} topics over ${r.windowDays}d` : 'not refreshed')),
       sendLeaseExpiryReminders(env).then(r => console.log('lease reminders:', JSON.stringify(r))),
       runHelpIndexRefresh(env).then(r => console.log('help index:', JSON.stringify(r.pages.map(p => [p.page, p.ok, p.entries])))),
+      runDailyPartnerChecks(env, Math.floor(Date.now() / 1000), purgeOldRequests)
+        .then(r => console.log('partner checks:', JSON.stringify(r))),
     ]));
   },
 };

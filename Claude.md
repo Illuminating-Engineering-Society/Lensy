@@ -152,7 +152,7 @@ Lensy is an intelligent, conversational assistant that transforms the IES Illumi
 - User provisioning automation with expiry dates for event-based access
 - Staff dashboard for bulk account creation and license management
 
-### Phase 5: External API (Future)
+### Phase 5: External API (Future; now implemented as Partner API v1, see "Partner API v1 (2026-12)" at the end of this file)
 
 **Deliverables:**
 1. Partner API endpoints (LightStanza, etc.)
@@ -4116,3 +4116,15 @@ The Cloudflare stack provides:
 - **Cost-effective scaling** (pay-per-use, no idle costs)
 - **Integrated AI/ML** (Workers AI for embeddings, no external service needed)
 - **Simplified operations** (no server management, automatic scaling)
+
+### Partner API v1 (2026-12)
+
+Partner API v1 is the server-to-server API that lets licensed partners query IES catalogue, outline, definitions, illuminance and passage data with a key, a licence and quotas. Its name to people is "IES Lens", and the organization is IES. It is built and ships **switched off**.
+
+- **Mount and shape.** `/api/partner/v1/*` is routed in `src/workers/api.ts` before the CORS wrapper and returns directly, so it is terminal and CORS-free; `OPTIONS` on a known path is 405. The staff side is `/api/admin/partners*` (the Partner API tab), which works while the API is off.
+- **Dark switch and deploy order.** Unless `PARTNER_API` is exactly `"on"`, every `/api/partner*` path is a 404 with no database read. Apply `migrations/0034_partner_api.sql` first (with the switch on and no migration, every well-formed key gets 503), deploy with `"off"`, set the exclusion list and alert address, then set `"on"`. Staging hostnames share the Worker and database, so `"on"` opens both.
+- **Module map.** `workers/partner-api.ts` (public routes, check order); `workers/partners-admin.ts` (staff API); `lib/partner-types.ts` (scopes, presets, error codes); `lib/partner-keys.ts` (key format, hashing, `X-End-User` HMAC); `lib/partner-store.ts` (partners, keys, licence); `lib/partner-retrieval.ts` (search, relevance floors, passage rules); `lib/partner-dto.ts` (response allowlists); `lib/partner-metering.ts` (quotas, budgets, request log); `lib/partner-anomaly.ts` (alerts, daily job).
+- **Non-negotiables.** Only Active standards are served; superseded editions are 410 when named and never appear in results. The deprecated index is not reachable from partner code. Partner code never calls `handleSearch`, never writes `search_log` and never uses the LUCIUS secret. Every failure closes: storage errors are 503, never "allowed". Responses are built only from DTO allowlists, so a field appears only if its DTO names it.
+- **Disclosure ledger.** Before an answer is sent, each new illuminance record or passage is written to `partner_disclosures`, once per partner; known records are free and are never charged again. Running out of a disclosure budget is not an error: the item is a 200 `{"rank": n, "withheld": true}` placeholder. Running out of a request quota is a 429.
+- **Tests.** `src/lib/partner-*.test.js` run the real SQL on SQLite through `src/lib/partner-test-db.js` (better-sqlite3, with migrations applied in order), not regex mocks. Tests need Node 20 or newer.
+- **Pointers.** `docs/PARTNER_API_OVERVIEW.md` (what it is), `docs/PARTNER_API.md` (behaviour and errors), `docs/PARTNER_API_OPERATIONS.md` (deploy and staff procedures), `docs/partner-api-v1.openapi.yaml` (the contract).

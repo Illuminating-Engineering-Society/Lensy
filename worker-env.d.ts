@@ -133,5 +133,20 @@ declare global {
     // "off" stops the buyer notification email; anything else sends it once,
     // on the first successful grant.
     SURECART_NOTIFY?: string;
+    // ── Partner API, /api/partner/v1 (2026-12) ──────────────────────────────
+    // "on" opens the credentialed partner API; anything else (including unset)
+    // → every /api/partner route answers 404. Apply migration 0034 first.
+    PARTNER_API?: string;
+    // Staff inbox for warn/critical partner alerts (budget used up, automatic
+    // suspension). Unset → alerts are only listed in /admin.
+    PARTNER_API_ALERT_EMAIL?: string;
+    // Comma-separated standard ids no partner may receive, whatever their
+    // licence says. Unset/empty → none.
+    PARTNER_API_EXCLUDED_STANDARDS?: string;
+    // Minimum relevance (0–1) for a record to be returned — and charged — by
+    // the partner search endpoints. Unset → 0.55 for illuminance rows, 0.45 for
+    // passages (src/lib/partner-retrieval.ts).
+    PARTNER_FLOOR_ILLUMINANCE?: string;
+    PARTNER_FLOOR_PASSAGE?: string;
   }
 }

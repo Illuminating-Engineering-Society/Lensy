@@ -1,0 +1,4209 @@
+# IES Lens Partner API v1. OpenAPI 3.1 description.
+# Example values, passages and links are illustrative (invented).
+openapi: 3.1.0
+info:
+  title: IES Lens Partner API
+  version: 1.0.0
+  summary: Read access to IES standards content for selected partners.
+  description: |-
+    The IES Lens Partner API gives selected partners of the Illuminating Engineering Society (IES) read access to the standards catalog, outlines, definitions, illuminance recommendations and short passages.
+
+    All standard values, passages, page numbers and links in the examples are illustrative: they are invented and must not be used for design. Keys and account ids in the examples are placeholders.
+
+    ## Connection
+
+    Call the API from your server only. There are no CORS headers, and OPTIONS on a known path answers 405. Use https: in production, plain http answers 400, and any key sent that way should be replaced. Paths match exactly; a trailing slash is a 404. There is no separate test environment and there are no test keys.
+
+    A method other than the one listed for a path answers 405 `method_not_allowed` with an `Allow` header, before the key is checked.
+
+    Only the listed query parameters and body members are accepted: an unlisted one is 400 `unknown_field`, and a query parameter given twice is 400 `invalid_request`.
+
+    ## Envelope
+
+    Success is always HTTP 200 with `request_id`, `data` and `meta`. Errors carry `request_id` and `error`. Every response carries `X-Request-Id`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `Strict-Transport-Security`. Optional members are omitted, not sent as null or an empty string; the exceptions are marked nullable in the schemas.
+
+    ## Request quotas
+
+    A request quota limits how many calls your account may make per clock minute, UTC day and UTC month. Quotas belong to the account, not to the key. An exhausted quota answers 429. Calls refused with 401, 405, 429, a route 404, a plain http 400, or a 403 for scope, suspension or address use no quota. Once the quota is counted, the call is billable even if it then fails, for example with a validation error (400, 413, 415, 422), an unlicensed, unknown or superseded standard, or a 500 or 503.
+
+    `X-RateLimit-*` headers describe the minute window only. They are absent on 401, `partner_suspended`, `ip_not_allowed`, a route 404, 405, a plain http 400, the 429 for repeated bad keys, and a 503 raised while checking the key or quota. Daily and monthly remaining counts are in `GET /me`.
+
+    ## Disclosure budgets
+
+    A disclosure budget limits how much new illuminance or passage content your account can receive, counted in units (one record or passage is 1 unit; a lower/upper limit pair is 2). There are daily, rolling 30-day, coverage (total) and per-standard limits. A record you have already received stays free, although the call still counts as a request. An exhausted budget does not produce an error: see the withheld placeholder. The coverage and per-standard limits do not renew by themselves; only IES can change them.
+
+    Sustained heavy use of the illuminance budget can suspend the account automatically.
+
+    ## Records kept
+
+    For 90 days IES keeps a log of each billable request, including the first 200 characters of what was searched, the caller address and user agent, and a keyed hash of `X-End-User`. Do not put personal data in `X-End-User`.
+servers:
+- url: https://lens.ies.org/api/partner/v1
+  description: Production
+security:
+- partnerKey: []
+tags:
+- name: Account
+  description: Your account and usage.
+- name: Catalog
+  description: Collections, standards and outlines.
+- name: Definitions
+  description: Lighting terms.
+- name: Search
+  description: Illuminance records and passages.
+paths:
+  /me:
+    get:
+      operationId: getMe
+      tags:
+      - Account
+      summary: Your account, limits and budgets
+      description: |-
+        Returns the account, the key in use, scopes, licensed standards, limits, request quota usage and disclosure budgets. Takes no query parameters. It counts as a request.
+
+        Any valid key; no scope is needed.
+      parameters:
+      - $ref: '#/components/parameters/XEndUser'
+      responses:
+        '200':
+          description: Success.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - request_id
+                - data
+                - meta
+                properties:
+                  request_id:
+                    $ref: '#/components/schemas/RequestId'
+                  data:
+                    $ref: '#/components/schemas/Me'
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+              examples:
+                me:
+                  summary: 'Illustrative: account'
+                  value:
+                    request_id: req_1ace54816ad76bb905050dcd
+                    data:
+                      partner:
+                        id: ptn_a2b3c4d5e6f7
+                        name: Example Design Software
+                        status: active
+                      key:
+                        id: abcdefghij
+                        label: Production server
+                        expires_at: 1815578407
+                      scopes:
+                      - catalog
+                      - outline
+                      - definitions
+                      - illuminance
+                      - passages
+                      licensed_standards: all
+                      limits:
+                        rate_per_minute: 60
+                        daily_requests: 2000
+                        monthly_requests: 30000
+                        snippet_chars: 280
+                      usage:
+                        minute:
+                          used: 1
+                          limit: 60
+                          remaining: 59
+                          resets_at: 1800026460
+                        day:
+                          used: 1
+                          limit: 2000
+                          remaining: 1999
+                          resets_at: 1800057600
+                        month:
+                          used: 1
+                          limit: 30000
+                          remaining: 29999
+                          resets_at: 1801440000
+                      budgets:
+                        illuminance:
+                          daily:
+                            used: 0
+                            limit: 40
+                            remaining: 40
+                          rolling_30d:
+                            used: 0
+                            limit: 250
+                            remaining: 250
+                          coverage:
+                            used: 0
+                            limit: 400
+                            remaining: 400
+                        passage:
+                          daily:
+                            used: 0
+                            limit: 60
+                            remaining: 60
+                          rolling_30d:
+                            used: 0
+                            limit: 400
+                            remaining: 400
+                          coverage:
+                            used: 0
+                            limit: 1500
+                            remaining: 1500
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+        '400':
+          description: 'The request is not valid. Uses request quota, except the plain http case. X-RateLimit-*
+            headers are present once the key has been accepted, except where noted in the API description.
+            Codes: `invalid_request`, `unknown_field`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                plainHttp:
+                  summary: Plain http in production
+                  value:
+                    request_id: req_8742abb811de477fe7c84661
+                    error:
+                      code: invalid_request
+                      message: Use https. Replace any key sent over plain http.
+        '401':
+          description: 'Missing, malformed, unknown, revoked or expired key. All give the same answer.
+            No request quota is used. Codes: `invalid_key`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            WWW-Authenticate:
+              $ref: '#/components/headers/WWW-Authenticate'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                noKey:
+                  summary: No key
+                  value:
+                    request_id: req_be50587152d20a60d75a5423
+                    error:
+                      code: invalid_key
+                      message: 'A valid API key is required: Authorization: Bearer <key>.'
+        '403':
+          description: 'The account is suspended, its agreement has ended, or the caller address is not
+            allowed (no request quota used). Codes: `partner_suspended`, `ip_not_allowed`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                suspended:
+                  summary: Account suspended
+                  value:
+                    request_id: req_4ff19c61e666522fc327e10d
+                    error:
+                      code: partner_suspended
+                      message: API access for this account is suspended. Contact IES.
+                agreementEnded:
+                  summary: Agreement ended
+                  value:
+                    request_id: req_109e197e3623f0d1b858e782
+                    error:
+                      code: partner_suspended
+                      message: The agreement for this account has ended. Contact IES.
+                address:
+                  summary: Address not allowed
+                  value:
+                    request_id: req_480f42f492488a7b99839641
+                    error:
+                      code: ip_not_allowed
+                      message: This address is not on the allowlist for this account.
+        '404':
+          description: 'Unknown path or host, or the API is switched off (no request quota used). Codes:
+            `not_found`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                apiOff:
+                  summary: Wrong path or host, or the API is switched off
+                  value:
+                    request_id: req_cf187a08dfc48f74d6b7bde3
+                    error:
+                      code: not_found
+                      message: Not found.
+        '429':
+          description: 'A request quota or burst limit is exceeded. No request quota is used. X-RateLimit-*
+            always describe the minute window, also for a daily or monthly refusal. They are absent on
+            the 429 for repeated bad keys. An exhausted disclosure budget is not a 429. Codes: `rate_limited`,
+            `daily_quota_exceeded`, `monthly_quota_exceeded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                rate:
+                  summary: Per-minute limit
+                  value:
+                    request_id: req_896f09ed29369190158695d1
+                    error:
+                      code: rate_limited
+                      message: Too many requests. Retry after the time in Retry-After.
+                daily:
+                  summary: Daily quota
+                  value:
+                    request_id: req_236eb3d5084cc9af1e6e9569
+                    error:
+                      code: daily_quota_exceeded
+                      message: The daily request quota is used up.
+        '500':
+          description: 'Unexpected failure. No detail is given; quote request_id to IES. Uses request
+            quota if raised after the quota was counted. Codes: `internal_error`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: 'Temporarily unavailable. No Retry-After is sent. Uses request quota only if raised
+            after the quota was counted. Codes: `service_unavailable`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                unavailable:
+                  summary: Service unavailable
+                  value:
+                    request_id: req_ceeb60fc49c30f3597aec1c2
+                    error:
+                      code: service_unavailable
+                      message: The service is temporarily unavailable. Try again shortly.
+  /usage:
+    get:
+      operationId: getUsage
+      tags:
+      - Account
+      summary: Your usage by day and endpoint
+      description: |-
+        Counts by UTC day and by endpoint. Each request is recorded just after its answer is sent, so the newest call may be missing.
+
+        Any valid key; no scope is needed.
+      parameters:
+      - $ref: '#/components/parameters/XEndUser'
+      - name: days
+        in: query
+        description: UTC days to report, counting today. Digits only.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 90
+          default: 30
+      responses:
+        '200':
+          description: Success.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - request_id
+                - data
+                - meta
+                properties:
+                  request_id:
+                    $ref: '#/components/schemas/RequestId'
+                  data:
+                    $ref: '#/components/schemas/Usage'
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+              examples:
+                usage:
+                  summary: 'Illustrative: usage'
+                  value:
+                    request_id: req_9432d1e2d824641c75784cb4
+                    data:
+                      days:
+                      - day: '2027-01-15'
+                        requests: 15
+                        errors: 0
+                        results: 20
+                        new_records: 6
+                        withheld: 2
+                      by_endpoint:
+                      - endpoint: POST /illuminance/search
+                        requests: 7
+                        errors: 0
+                        results: 9
+                        new_records: 4
+                        withheld: 2
+                      - endpoint: GET /standards
+                        requests: 2
+                        errors: 0
+                        results: 3
+                        new_records: 0
+                        withheld: 0
+                      - endpoint: GET /collections
+                        requests: 1
+                        errors: 0
+                        results: 2
+                        new_records: 0
+                        withheld: 0
+                      - endpoint: GET /definitions
+                        requests: 1
+                        errors: 0
+                        results: 2
+                        new_records: 0
+                        withheld: 0
+                      - endpoint: GET /me
+                        requests: 1
+                        errors: 0
+                        results: 0
+                        new_records: 0
+                        withheld: 0
+                      - endpoint: GET /standards/{standard_id}
+                        requests: 1
+                        errors: 0
+                        results: 1
+                        new_records: 0
+                        withheld: 0
+                      - endpoint: GET /standards/{standard_id}/outline
+                        requests: 1
+                        errors: 0
+                        results: 1
+                        new_records: 0
+                        withheld: 0
+                      - endpoint: POST /passages/search
+                        requests: 1
+                        errors: 0
+                        results: 2
+                        new_records: 2
+                        withheld: 0
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+        '400':
+          description: 'The request is not valid. Uses request quota, except the plain http case. X-RateLimit-*
+            headers are present once the key has been accepted, except where noted in the API description.
+            Codes: `invalid_request`, `unknown_field`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                plainHttp:
+                  summary: Plain http in production
+                  value:
+                    request_id: req_8742abb811de477fe7c84661
+                    error:
+                      code: invalid_request
+                      message: Use https. Replace any key sent over plain http.
+        '401':
+          description: 'Missing, malformed, unknown, revoked or expired key. All give the same answer.
+            No request quota is used. Codes: `invalid_key`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            WWW-Authenticate:
+              $ref: '#/components/headers/WWW-Authenticate'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                noKey:
+                  summary: No key
+                  value:
+                    request_id: req_be50587152d20a60d75a5423
+                    error:
+                      code: invalid_key
+                      message: 'A valid API key is required: Authorization: Bearer <key>.'
+        '403':
+          description: 'The account is suspended, its agreement has ended, or the caller address is not
+            allowed (no request quota used). Codes: `partner_suspended`, `ip_not_allowed`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                suspended:
+                  summary: Account suspended
+                  value:
+                    request_id: req_4ff19c61e666522fc327e10d
+                    error:
+                      code: partner_suspended
+                      message: API access for this account is suspended. Contact IES.
+                agreementEnded:
+                  summary: Agreement ended
+                  value:
+                    request_id: req_109e197e3623f0d1b858e782
+                    error:
+                      code: partner_suspended
+                      message: The agreement for this account has ended. Contact IES.
+                address:
+                  summary: Address not allowed
+                  value:
+                    request_id: req_480f42f492488a7b99839641
+                    error:
+                      code: ip_not_allowed
+                      message: This address is not on the allowlist for this account.
+        '404':
+          description: 'Unknown path or host, or the API is switched off (no request quota used). Codes:
+            `not_found`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                apiOff:
+                  summary: Wrong path or host, or the API is switched off
+                  value:
+                    request_id: req_cf187a08dfc48f74d6b7bde3
+                    error:
+                      code: not_found
+                      message: Not found.
+        '429':
+          description: 'A request quota or burst limit is exceeded. No request quota is used. X-RateLimit-*
+            always describe the minute window, also for a daily or monthly refusal. They are absent on
+            the 429 for repeated bad keys. An exhausted disclosure budget is not a 429. Codes: `rate_limited`,
+            `daily_quota_exceeded`, `monthly_quota_exceeded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                rate:
+                  summary: Per-minute limit
+                  value:
+                    request_id: req_896f09ed29369190158695d1
+                    error:
+                      code: rate_limited
+                      message: Too many requests. Retry after the time in Retry-After.
+                daily:
+                  summary: Daily quota
+                  value:
+                    request_id: req_236eb3d5084cc9af1e6e9569
+                    error:
+                      code: daily_quota_exceeded
+                      message: The daily request quota is used up.
+        '500':
+          description: 'Unexpected failure. No detail is given; quote request_id to IES. Uses request
+            quota if raised after the quota was counted. Codes: `internal_error`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: 'Temporarily unavailable. No Retry-After is sent. Uses request quota only if raised
+            after the quota was counted. Codes: `service_unavailable`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                unavailable:
+                  summary: Service unavailable
+                  value:
+                    request_id: req_ceeb60fc49c30f3597aec1c2
+                    error:
+                      code: service_unavailable
+                      message: The service is temporarily unavailable. Try again shortly.
+  /collections:
+    get:
+      operationId: listCollections
+      tags:
+      - Catalog
+      summary: List collections
+      description: |-
+        Collections sorted by name. Not paged. Takes no query parameters.
+
+        Required scope: `catalog`.
+      parameters:
+      - $ref: '#/components/parameters/XEndUser'
+      responses:
+        '200':
+          description: Success.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - request_id
+                - data
+                - meta
+                properties:
+                  request_id:
+                    $ref: '#/components/schemas/RequestId'
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Collection'
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+              examples:
+                collections:
+                  summary: 'Illustrative: collections'
+                  value:
+                    request_id: req_0f9f7b9d97656835b33e0bf5
+                    data:
+                    - name: Lighting Applications
+                      standard_count: 3
+                    - name: Lighting Science
+                      standard_count: 1
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+        '400':
+          description: 'The request is not valid. Uses request quota, except the plain http case. X-RateLimit-*
+            headers are present once the key has been accepted, except where noted in the API description.
+            Codes: `invalid_request`, `unknown_field`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                plainHttp:
+                  summary: Plain http in production
+                  value:
+                    request_id: req_8742abb811de477fe7c84661
+                    error:
+                      code: invalid_request
+                      message: Use https. Replace any key sent over plain http.
+        '401':
+          description: 'Missing, malformed, unknown, revoked or expired key. All give the same answer.
+            No request quota is used. Codes: `invalid_key`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            WWW-Authenticate:
+              $ref: '#/components/headers/WWW-Authenticate'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                noKey:
+                  summary: No key
+                  value:
+                    request_id: req_be50587152d20a60d75a5423
+                    error:
+                      code: invalid_key
+                      message: 'A valid API key is required: Authorization: Bearer <key>.'
+        '403':
+          description: 'The account is suspended, its agreement has ended, or the caller address is not
+            allowed (no request quota used). Or the account lacks the scope (no request quota used). Codes:
+            `partner_suspended`, `ip_not_allowed`, `scope_not_granted`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                suspended:
+                  summary: Account suspended
+                  value:
+                    request_id: req_4ff19c61e666522fc327e10d
+                    error:
+                      code: partner_suspended
+                      message: API access for this account is suspended. Contact IES.
+                agreementEnded:
+                  summary: Agreement ended
+                  value:
+                    request_id: req_109e197e3623f0d1b858e782
+                    error:
+                      code: partner_suspended
+                      message: The agreement for this account has ended. Contact IES.
+                address:
+                  summary: Address not allowed
+                  value:
+                    request_id: req_480f42f492488a7b99839641
+                    error:
+                      code: ip_not_allowed
+                      message: This address is not on the allowlist for this account.
+                scope:
+                  summary: Scope not granted
+                  value:
+                    request_id: req_317eb1842a6135502ca1edd7
+                    error:
+                      code: scope_not_granted
+                      message: This account does not include the scope this endpoint requires.
+        '404':
+          description: 'Unknown path or host, or the API is switched off (no request quota used). Codes:
+            `not_found`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                apiOff:
+                  summary: Wrong path or host, or the API is switched off
+                  value:
+                    request_id: req_cf187a08dfc48f74d6b7bde3
+                    error:
+                      code: not_found
+                      message: Not found.
+        '429':
+          description: 'A request quota or burst limit is exceeded. No request quota is used. X-RateLimit-*
+            always describe the minute window, also for a daily or monthly refusal. They are absent on
+            the 429 for repeated bad keys. An exhausted disclosure budget is not a 429. Codes: `rate_limited`,
+            `daily_quota_exceeded`, `monthly_quota_exceeded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                rate:
+                  summary: Per-minute limit
+                  value:
+                    request_id: req_896f09ed29369190158695d1
+                    error:
+                      code: rate_limited
+                      message: Too many requests. Retry after the time in Retry-After.
+                daily:
+                  summary: Daily quota
+                  value:
+                    request_id: req_236eb3d5084cc9af1e6e9569
+                    error:
+                      code: daily_quota_exceeded
+                      message: The daily request quota is used up.
+        '500':
+          description: 'Unexpected failure. No detail is given; quote request_id to IES. Uses request
+            quota if raised after the quota was counted. Codes: `internal_error`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: 'Temporarily unavailable. No Retry-After is sent. Uses request quota only if raised
+            after the quota was counted. Codes: `service_unavailable`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                unavailable:
+                  summary: Service unavailable
+                  value:
+                    request_id: req_ceeb60fc49c30f3597aec1c2
+                    error:
+                      code: service_unavailable
+                      message: The service is temporarily unavailable. Try again shortly.
+  /standards:
+    get:
+      operationId: listStandards
+      tags:
+      - Catalog
+      summary: List standards
+      description: |-
+        Current, licensed standards ordered by standard_id as plain text (RP-10-20 sorts before RP-3-20). Send the same filters with each cursor. The last page has no next_cursor.
+
+        Required scope: `catalog`.
+      parameters:
+      - $ref: '#/components/parameters/XEndUser'
+      - name: collection
+        in: query
+        description: One collection name, matched whole, ignoring case. Trimmed; blank counts as absent.
+          An unknown name gives an empty list.
+        schema:
+          type: string
+          maxLength: 200
+      - name: q
+        in: query
+        description: Substring of the id, title or full designation, ignoring case and quote or dash style.
+          The description is not searched. Trimmed; blank counts as absent.
+        schema:
+          type: string
+          maxLength: 200
+      - name: limit
+        in: query
+        description: Page size. Digits only.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 25
+      - name: cursor
+        in: query
+        description: 'meta.next_cursor of the previous page. Opaque: do not build or parse it. A blank
+          value is invalid_cursor.'
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Success.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - request_id
+                - data
+                - meta
+                properties:
+                  request_id:
+                    $ref: '#/components/schemas/RequestId'
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Standard'
+                  meta:
+                    $ref: '#/components/schemas/StandardsMeta'
+              examples:
+                firstPage:
+                  summary: 'Illustrative: first page, with limit=2'
+                  value:
+                    request_id: req_df48ffadd34f78f2f9afa6e2
+                    data:
+                    - standard_id: RP-10-20
+                      designation: ANSI/IES RP-10-20
+                      title: 'Recommended Practice: Lighting Common Applications'
+                      year: 2020
+                      collection: Lighting Applications
+                      library_url: https://lighting.ies.org/EXAMPL2
+                      has_illuminance_tables: true
+                    - standard_id: RP-3-20
+                      designation: ANSI/IES RP-3-20
+                      title: 'Recommended Practice: Lighting Educational Facilities'
+                      year: 2020
+                      published_date: '2020-06-01'
+                      committee: IES Educational Facilities Committee
+                      collection: Lighting Applications
+                      description: Illustrative description of the standard.
+                      page_count: 64
+                      cover_url: https://lens.ies.org/api/covers/RP-3-20
+                      library_url: https://lighting.ies.org/EXAMPL1
+                      purchase_url: https://store.ies.org/product/example-rp-3-20/
+                      has_illuminance_tables: true
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+                      next_cursor: djE6UlAtMy0yMA
+                lastPage:
+                  summary: 'Illustrative: last page'
+                  value:
+                    request_id: req_bffbe05c3db9288f2baac90b
+                    data:
+                    - standard_id: RP-43-25
+                      designation: ANSI/IES RP-43-25
+                      title: 'Recommended Practice: Lighting Exterior Applications'
+                      year: 2025
+                      collection: Lighting Applications
+                      library_url: https://lighting.ies.org/EXAMPL3
+                      has_illuminance_tables: true
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+        '400':
+          description: 'The request is not valid. Uses request quota, except the plain http case. X-RateLimit-*
+            headers are present once the key has been accepted, except where noted in the API description.
+            Codes: `invalid_request`, `unknown_field`, `invalid_cursor`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                invalidCursor:
+                  summary: Bad cursor
+                  value:
+                    request_id: req_474e57f511c97bd42155db07
+                    error:
+                      code: invalid_cursor
+                      message: The cursor is not valid. Start again without one.
+                plainHttp:
+                  summary: Plain http in production
+                  value:
+                    request_id: req_8742abb811de477fe7c84661
+                    error:
+                      code: invalid_request
+                      message: Use https. Replace any key sent over plain http.
+        '401':
+          description: 'Missing, malformed, unknown, revoked or expired key. All give the same answer.
+            No request quota is used. Codes: `invalid_key`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            WWW-Authenticate:
+              $ref: '#/components/headers/WWW-Authenticate'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                noKey:
+                  summary: No key
+                  value:
+                    request_id: req_be50587152d20a60d75a5423
+                    error:
+                      code: invalid_key
+                      message: 'A valid API key is required: Authorization: Bearer <key>.'
+        '403':
+          description: 'The account is suspended, its agreement has ended, or the caller address is not
+            allowed (no request quota used). Or the account lacks the scope (no request quota used). Codes:
+            `partner_suspended`, `ip_not_allowed`, `scope_not_granted`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                suspended:
+                  summary: Account suspended
+                  value:
+                    request_id: req_4ff19c61e666522fc327e10d
+                    error:
+                      code: partner_suspended
+                      message: API access for this account is suspended. Contact IES.
+                agreementEnded:
+                  summary: Agreement ended
+                  value:
+                    request_id: req_109e197e3623f0d1b858e782
+                    error:
+                      code: partner_suspended
+                      message: The agreement for this account has ended. Contact IES.
+                address:
+                  summary: Address not allowed
+                  value:
+                    request_id: req_480f42f492488a7b99839641
+                    error:
+                      code: ip_not_allowed
+                      message: This address is not on the allowlist for this account.
+                scope:
+                  summary: Scope not granted
+                  value:
+                    request_id: req_317eb1842a6135502ca1edd7
+                    error:
+                      code: scope_not_granted
+                      message: This account does not include the scope this endpoint requires.
+        '404':
+          description: 'Unknown path or host, or the API is switched off (no request quota used). Codes:
+            `not_found`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                apiOff:
+                  summary: Wrong path or host, or the API is switched off
+                  value:
+                    request_id: req_cf187a08dfc48f74d6b7bde3
+                    error:
+                      code: not_found
+                      message: Not found.
+        '429':
+          description: 'A request quota or burst limit is exceeded. No request quota is used. X-RateLimit-*
+            always describe the minute window, also for a daily or monthly refusal. They are absent on
+            the 429 for repeated bad keys. An exhausted disclosure budget is not a 429. Codes: `rate_limited`,
+            `daily_quota_exceeded`, `monthly_quota_exceeded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                rate:
+                  summary: Per-minute limit
+                  value:
+                    request_id: req_896f09ed29369190158695d1
+                    error:
+                      code: rate_limited
+                      message: Too many requests. Retry after the time in Retry-After.
+                daily:
+                  summary: Daily quota
+                  value:
+                    request_id: req_236eb3d5084cc9af1e6e9569
+                    error:
+                      code: daily_quota_exceeded
+                      message: The daily request quota is used up.
+        '500':
+          description: 'Unexpected failure. No detail is given; quote request_id to IES. Uses request
+            quota if raised after the quota was counted. Codes: `internal_error`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: 'Temporarily unavailable. No Retry-After is sent. Uses request quota only if raised
+            after the quota was counted. Codes: `service_unavailable`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                unavailable:
+                  summary: Service unavailable
+                  value:
+                    request_id: req_ceeb60fc49c30f3597aec1c2
+                    error:
+                      code: service_unavailable
+                      message: The service is temporarily unavailable. Try again shortly.
+  /standards/{standard_id}:
+    get:
+      operationId: getStandard
+      tags:
+      - Catalog
+      summary: Get one standard
+      description: |-
+        One standard, with illuminance_tables where available. Takes no query parameters.
+
+        Required scope: `catalog`.
+      parameters:
+      - $ref: '#/components/parameters/XEndUser'
+      - $ref: '#/components/parameters/StandardId'
+      responses:
+        '200':
+          description: Success.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - request_id
+                - data
+                - meta
+                properties:
+                  request_id:
+                    $ref: '#/components/schemas/RequestId'
+                  data:
+                    $ref: '#/components/schemas/Standard'
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+              examples:
+                standard:
+                  summary: 'Illustrative: one standard'
+                  value:
+                    request_id: req_99c647cba7fabe6bca8ca1ad
+                    data:
+                      standard_id: RP-3-20
+                      designation: ANSI/IES RP-3-20
+                      title: 'Recommended Practice: Lighting Educational Facilities'
+                      year: 2020
+                      published_date: '2020-06-01'
+                      committee: IES Educational Facilities Committee
+                      collection: Lighting Applications
+                      description: Illustrative description of the standard.
+                      page_count: 64
+                      cover_url: https://lens.ies.org/api/covers/RP-3-20
+                      library_url: https://lighting.ies.org/EXAMPL1
+                      purchase_url: https://store.ies.org/product/example-rp-3-20/
+                      has_illuminance_tables: true
+                      illuminance_tables:
+                      - title: Table A-1. Illustrative illuminance recommendations
+                        page_label: '41'
+                        url: https://lighting.ies.org/EXAMPL1#page=45
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+        '400':
+          description: 'The request is not valid. Uses request quota, except the plain http case. X-RateLimit-*
+            headers are present once the key has been accepted, except where noted in the API description.
+            Codes: `invalid_request`, `unknown_field`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                plainHttp:
+                  summary: Plain http in production
+                  value:
+                    request_id: req_8742abb811de477fe7c84661
+                    error:
+                      code: invalid_request
+                      message: Use https. Replace any key sent over plain http.
+        '401':
+          description: 'Missing, malformed, unknown, revoked or expired key. All give the same answer.
+            No request quota is used. Codes: `invalid_key`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            WWW-Authenticate:
+              $ref: '#/components/headers/WWW-Authenticate'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                noKey:
+                  summary: No key
+                  value:
+                    request_id: req_be50587152d20a60d75a5423
+                    error:
+                      code: invalid_key
+                      message: 'A valid API key is required: Authorization: Bearer <key>.'
+        '403':
+          description: 'The account is suspended, its agreement has ended, or the caller address is not
+            allowed (no request quota used). Or the account lacks the scope (no request quota used). Or
+            the named standard is not licensed (uses request quota). Codes: `partner_suspended`, `ip_not_allowed`,
+            `scope_not_granted`, `standard_not_licensed`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                suspended:
+                  summary: Account suspended
+                  value:
+                    request_id: req_4ff19c61e666522fc327e10d
+                    error:
+                      code: partner_suspended
+                      message: API access for this account is suspended. Contact IES.
+                agreementEnded:
+                  summary: Agreement ended
+                  value:
+                    request_id: req_109e197e3623f0d1b858e782
+                    error:
+                      code: partner_suspended
+                      message: The agreement for this account has ended. Contact IES.
+                address:
+                  summary: Address not allowed
+                  value:
+                    request_id: req_480f42f492488a7b99839641
+                    error:
+                      code: ip_not_allowed
+                      message: This address is not on the allowlist for this account.
+                scope:
+                  summary: Scope not granted
+                  value:
+                    request_id: req_317eb1842a6135502ca1edd7
+                    error:
+                      code: scope_not_granted
+                      message: This account does not include the scope this endpoint requires.
+                notLicensed:
+                  summary: Standard not licensed
+                  value:
+                    request_id: req_bdb6240c8b0224ad1cea436e
+                    error:
+                      code: standard_not_licensed
+                      message: This standard is not included in your license.
+        '404':
+          description: 'Unknown path or host, or the API is switched off (no request quota used). Or the
+            named standard is unknown (uses request quota). Codes: `not_found`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                apiOff:
+                  summary: Wrong path or host, or the API is switched off
+                  value:
+                    request_id: req_cf187a08dfc48f74d6b7bde3
+                    error:
+                      code: not_found
+                      message: Not found.
+                unknownStandard:
+                  summary: Unknown standard
+                  value:
+                    request_id: req_44de8d679b564963b327b9ca
+                    error:
+                      code: not_found
+                      message: Not found.
+        '410':
+          description: 'The named edition has been superseded. Uses request quota. Codes: `standard_superseded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                superseded:
+                  summary: Superseded edition
+                  value:
+                    request_id: req_f03932915577edf26c64a386
+                    error:
+                      code: standard_superseded
+                      message: This edition has been superseded. Only current standards are available.
+                      superseded_by: RP-3-20
+        '429':
+          description: 'A request quota or burst limit is exceeded. No request quota is used. X-RateLimit-*
+            always describe the minute window, also for a daily or monthly refusal. They are absent on
+            the 429 for repeated bad keys. An exhausted disclosure budget is not a 429. Codes: `rate_limited`,
+            `daily_quota_exceeded`, `monthly_quota_exceeded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                rate:
+                  summary: Per-minute limit
+                  value:
+                    request_id: req_896f09ed29369190158695d1
+                    error:
+                      code: rate_limited
+                      message: Too many requests. Retry after the time in Retry-After.
+                daily:
+                  summary: Daily quota
+                  value:
+                    request_id: req_236eb3d5084cc9af1e6e9569
+                    error:
+                      code: daily_quota_exceeded
+                      message: The daily request quota is used up.
+        '500':
+          description: 'Unexpected failure. No detail is given; quote request_id to IES. Uses request
+            quota if raised after the quota was counted. Codes: `internal_error`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: 'Temporarily unavailable. No Retry-After is sent. Uses request quota only if raised
+            after the quota was counted. Codes: `service_unavailable`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                unavailable:
+                  summary: Service unavailable
+                  value:
+                    request_id: req_ceeb60fc49c30f3597aec1c2
+                    error:
+                      code: service_unavailable
+                      message: The service is temporarily unavailable. Try again shortly.
+  /standards/{standard_id}/outline:
+    get:
+      operationId: getStandardOutline
+      tags:
+      - Catalog
+      summary: Get the outline of a standard
+      description: |-
+        Headings with page numbers and links. Takes no query parameters.
+
+        Required scope: `outline`.
+      parameters:
+      - $ref: '#/components/parameters/XEndUser'
+      - $ref: '#/components/parameters/StandardId'
+      responses:
+        '200':
+          description: Success.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - request_id
+                - data
+                - meta
+                properties:
+                  request_id:
+                    $ref: '#/components/schemas/RequestId'
+                  data:
+                    $ref: '#/components/schemas/Outline'
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+              examples:
+                outline:
+                  summary: 'Illustrative: outline'
+                  value:
+                    request_id: req_b6fefda37aa60de036c514a3
+                    data:
+                      standard:
+                        standard_id: RP-3-20
+                        designation: ANSI/IES RP-3-20
+                        title: 'Recommended Practice: Lighting Educational Facilities'
+                        library_url: https://lighting.ies.org/EXAMPL1
+                      entries:
+                      - number: '1.0'
+                        title: Introduction
+                        page: 5
+                        page_label: '1'
+                        url: https://lighting.ies.org/EXAMPL1#page=5
+                      - number: '3.0'
+                        title: Classrooms
+                        page: 16
+                        page_label: '12'
+                        url: https://lighting.ies.org/EXAMPL1#page=16
+                      - number: '3.2'
+                        title: Visual Comfort
+                        page: 18
+                        page_label: '14'
+                        url: https://lighting.ies.org/EXAMPL1#page=18
+                      - number: Annex A
+                        title: Illuminance Recommendations
+                        page: 45
+                        page_label: '41'
+                        url: https://lighting.ies.org/EXAMPL1#page=45
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+        '400':
+          description: 'The request is not valid. Uses request quota, except the plain http case. X-RateLimit-*
+            headers are present once the key has been accepted, except where noted in the API description.
+            Codes: `invalid_request`, `unknown_field`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                plainHttp:
+                  summary: Plain http in production
+                  value:
+                    request_id: req_8742abb811de477fe7c84661
+                    error:
+                      code: invalid_request
+                      message: Use https. Replace any key sent over plain http.
+        '401':
+          description: 'Missing, malformed, unknown, revoked or expired key. All give the same answer.
+            No request quota is used. Codes: `invalid_key`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            WWW-Authenticate:
+              $ref: '#/components/headers/WWW-Authenticate'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                noKey:
+                  summary: No key
+                  value:
+                    request_id: req_be50587152d20a60d75a5423
+                    error:
+                      code: invalid_key
+                      message: 'A valid API key is required: Authorization: Bearer <key>.'
+        '403':
+          description: 'The account is suspended, its agreement has ended, or the caller address is not
+            allowed (no request quota used). Or the account lacks the scope (no request quota used). Or
+            the named standard is not licensed (uses request quota). Codes: `partner_suspended`, `ip_not_allowed`,
+            `scope_not_granted`, `standard_not_licensed`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                suspended:
+                  summary: Account suspended
+                  value:
+                    request_id: req_4ff19c61e666522fc327e10d
+                    error:
+                      code: partner_suspended
+                      message: API access for this account is suspended. Contact IES.
+                agreementEnded:
+                  summary: Agreement ended
+                  value:
+                    request_id: req_109e197e3623f0d1b858e782
+                    error:
+                      code: partner_suspended
+                      message: The agreement for this account has ended. Contact IES.
+                address:
+                  summary: Address not allowed
+                  value:
+                    request_id: req_480f42f492488a7b99839641
+                    error:
+                      code: ip_not_allowed
+                      message: This address is not on the allowlist for this account.
+                scope:
+                  summary: Scope not granted
+                  value:
+                    request_id: req_317eb1842a6135502ca1edd7
+                    error:
+                      code: scope_not_granted
+                      message: This account does not include the scope this endpoint requires.
+                notLicensed:
+                  summary: Standard not licensed
+                  value:
+                    request_id: req_bdb6240c8b0224ad1cea436e
+                    error:
+                      code: standard_not_licensed
+                      message: This standard is not included in your license.
+        '404':
+          description: 'Unknown path or host, or the API is switched off (no request quota used). Or the
+            named standard is unknown (uses request quota). Codes: `not_found`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                apiOff:
+                  summary: Wrong path or host, or the API is switched off
+                  value:
+                    request_id: req_cf187a08dfc48f74d6b7bde3
+                    error:
+                      code: not_found
+                      message: Not found.
+                unknownStandard:
+                  summary: Unknown standard
+                  value:
+                    request_id: req_44de8d679b564963b327b9ca
+                    error:
+                      code: not_found
+                      message: Not found.
+        '410':
+          description: 'The named edition has been superseded. Uses request quota. Codes: `standard_superseded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                superseded:
+                  summary: Superseded edition
+                  value:
+                    request_id: req_f03932915577edf26c64a386
+                    error:
+                      code: standard_superseded
+                      message: This edition has been superseded. Only current standards are available.
+                      superseded_by: RP-3-20
+        '429':
+          description: 'A request quota or burst limit is exceeded. No request quota is used. X-RateLimit-*
+            always describe the minute window, also for a daily or monthly refusal. They are absent on
+            the 429 for repeated bad keys. An exhausted disclosure budget is not a 429. Codes: `rate_limited`,
+            `daily_quota_exceeded`, `monthly_quota_exceeded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                rate:
+                  summary: Per-minute limit
+                  value:
+                    request_id: req_896f09ed29369190158695d1
+                    error:
+                      code: rate_limited
+                      message: Too many requests. Retry after the time in Retry-After.
+                daily:
+                  summary: Daily quota
+                  value:
+                    request_id: req_236eb3d5084cc9af1e6e9569
+                    error:
+                      code: daily_quota_exceeded
+                      message: The daily request quota is used up.
+        '500':
+          description: 'Unexpected failure. No detail is given; quote request_id to IES. Uses request
+            quota if raised after the quota was counted. Codes: `internal_error`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: 'Temporarily unavailable. No Retry-After is sent. Uses request quota only if raised
+            after the quota was counted. Codes: `service_unavailable`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                unavailable:
+                  summary: Service unavailable
+                  value:
+                    request_id: req_ceeb60fc49c30f3597aec1c2
+                    error:
+                      code: service_unavailable
+                      message: The service is temporarily unavailable. Try again shortly.
+  /definitions:
+    get:
+      operationId: lookupDefinitions
+      tags:
+      - Definitions
+      summary: Look up definitions
+      description: |-
+        Definitions from ANSI/IES LS-1. Prefix match on the term (not the definition text), ignoring case and quote or dash style; the shortest term comes first, so an exact match leads. No match gives an empty list. Not limited by your list of licensed standards. The list is empty if IES withholds LS-1 from all partners.
+
+        Required scope: `definitions`.
+      parameters:
+      - $ref: '#/components/parameters/XEndUser'
+      - name: term
+        in: query
+        description: Start of the term. Trimmed; must not be blank.
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 200
+        required: true
+      - name: limit
+        in: query
+        description: Most definitions to return. Digits only.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 5
+          default: 3
+      responses:
+        '200':
+          description: Success.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - request_id
+                - data
+                - meta
+                properties:
+                  request_id:
+                    $ref: '#/components/schemas/RequestId'
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Definition'
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+              examples:
+                glare:
+                  summary: 'Illustrative: term "glare"'
+                  value:
+                    request_id: req_3a2ae219868b5b6460385b16
+                    data:
+                    - term: glare
+                      clause: '99.1'
+                      text: ILLUSTRATIVE definition text for the term glare.
+                      source_url: https://www.ies.org/definitions/glare/
+                      citation: 'Illuminating Engineering Society. ANSI/IES LS-1-25 Lighting Science:
+                        Nomenclature and Definitions for Illuminating Engineering. New York: IES; 2025,
+                        https://www.ies.org/definitions/glare/.'
+                    - term: glare index (illustrative)
+                      clause: '99.2'
+                      text: ILLUSTRATIVE definition text for a second term that starts with "glare".
+                      source_url: https://www.ies.org/definitions/glare-index/
+                      citation: 'Illuminating Engineering Society. ANSI/IES LS-1-25 Lighting Science:
+                        Nomenclature and Definitions for Illuminating Engineering. New York: IES; 2025,
+                        https://www.ies.org/definitions/glare-index/.'
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+        '400':
+          description: 'The request is not valid. Uses request quota, except the plain http case. X-RateLimit-*
+            headers are present once the key has been accepted, except where noted in the API description.
+            Codes: `invalid_request`, `unknown_field`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                plainHttp:
+                  summary: Plain http in production
+                  value:
+                    request_id: req_8742abb811de477fe7c84661
+                    error:
+                      code: invalid_request
+                      message: Use https. Replace any key sent over plain http.
+        '401':
+          description: 'Missing, malformed, unknown, revoked or expired key. All give the same answer.
+            No request quota is used. Codes: `invalid_key`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            WWW-Authenticate:
+              $ref: '#/components/headers/WWW-Authenticate'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                noKey:
+                  summary: No key
+                  value:
+                    request_id: req_be50587152d20a60d75a5423
+                    error:
+                      code: invalid_key
+                      message: 'A valid API key is required: Authorization: Bearer <key>.'
+        '403':
+          description: 'The account is suspended, its agreement has ended, or the caller address is not
+            allowed (no request quota used). Or the account lacks the scope (no request quota used). Codes:
+            `partner_suspended`, `ip_not_allowed`, `scope_not_granted`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                suspended:
+                  summary: Account suspended
+                  value:
+                    request_id: req_4ff19c61e666522fc327e10d
+                    error:
+                      code: partner_suspended
+                      message: API access for this account is suspended. Contact IES.
+                agreementEnded:
+                  summary: Agreement ended
+                  value:
+                    request_id: req_109e197e3623f0d1b858e782
+                    error:
+                      code: partner_suspended
+                      message: The agreement for this account has ended. Contact IES.
+                address:
+                  summary: Address not allowed
+                  value:
+                    request_id: req_480f42f492488a7b99839641
+                    error:
+                      code: ip_not_allowed
+                      message: This address is not on the allowlist for this account.
+                scope:
+                  summary: Scope not granted
+                  value:
+                    request_id: req_317eb1842a6135502ca1edd7
+                    error:
+                      code: scope_not_granted
+                      message: This account does not include the scope this endpoint requires.
+        '404':
+          description: 'Unknown path or host, or the API is switched off (no request quota used). Codes:
+            `not_found`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                apiOff:
+                  summary: Wrong path or host, or the API is switched off
+                  value:
+                    request_id: req_cf187a08dfc48f74d6b7bde3
+                    error:
+                      code: not_found
+                      message: Not found.
+        '429':
+          description: 'A request quota or burst limit is exceeded. No request quota is used. X-RateLimit-*
+            always describe the minute window, also for a daily or monthly refusal. They are absent on
+            the 429 for repeated bad keys. An exhausted disclosure budget is not a 429. Codes: `rate_limited`,
+            `daily_quota_exceeded`, `monthly_quota_exceeded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                rate:
+                  summary: Per-minute limit
+                  value:
+                    request_id: req_896f09ed29369190158695d1
+                    error:
+                      code: rate_limited
+                      message: Too many requests. Retry after the time in Retry-After.
+                daily:
+                  summary: Daily quota
+                  value:
+                    request_id: req_236eb3d5084cc9af1e6e9569
+                    error:
+                      code: daily_quota_exceeded
+                      message: The daily request quota is used up.
+        '500':
+          description: 'Unexpected failure. No detail is given; quote request_id to IES. Uses request
+            quota if raised after the quota was counted. Codes: `internal_error`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: 'Temporarily unavailable. No Retry-After is sent. Uses request quota only if raised
+            after the quota was counted. Codes: `service_unavailable`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                unavailable:
+                  summary: Service unavailable
+                  value:
+                    request_id: req_ceeb60fc49c30f3597aec1c2
+                    error:
+                      code: service_unavailable
+                      message: The service is temporarily unavailable. Try again shortly.
+  /illuminance/search:
+    post:
+      operationId: searchIlluminance
+      tags:
+      - Search
+      summary: Search illuminance recommendations
+      description: |-
+        Returns illuminance records, best match first; an empty list when nothing is relevant enough. An empty list does not prove that IES has no recommendation. A record already given to your account is free to receive again. A lower/upper limit pair is one record of 2 units. Running out of a disclosure budget is not an error: the answer is 200 and each record not allowed is replaced by {"rank": n, "withheld": true}. No paging. URL query parameters are not accepted.
+
+        Required scope: `illuminance`.
+      parameters:
+      - $ref: '#/components/parameters/XEndUser'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IlluminanceSearchRequest'
+            examples:
+              indoor:
+                summary: 'Illustrative: indoor'
+                value:
+                  query: classroom general instruction
+                  filters:
+                    indoor_outdoor: Indoor
+                  units: both
+                  limit: 2
+              lux:
+                summary: 'Illustrative: lux only'
+                value:
+                  query: classroom general instruction
+                  units: lux
+                  limit: 1
+              outdoor:
+                summary: 'Illustrative: lighting zone and standard'
+                value:
+                  query: parking lot drive aisle LZ2
+                  filters:
+                    lighting_zone: LZ2
+                    standard_id: RP-43-25
+      responses:
+        '200':
+          description: Success.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - request_id
+                - data
+                - meta
+                properties:
+                  request_id:
+                    $ref: '#/components/schemas/RequestId'
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/IlluminanceResult'
+                    maxItems: 5
+                  meta:
+                    $ref: '#/components/schemas/SearchMeta'
+              examples:
+                indoor:
+                  summary: 'Illustrative: indoor search'
+                  value:
+                    request_id: req_0bb8a9a4c7ca4c30e5d8150b
+                    data:
+                    - record_id: rec_qn4B0LOaykSFUiigfsJC-L
+                      rank: 1
+                      application:
+                        path:
+                        - Educational Facilities
+                        - Classrooms
+                        - General instruction
+                        area_or_task: Task
+                        indoor_outdoor: Indoor
+                      horizontal:
+                        category: P
+                        lux: 410
+                        fc: 41
+                        height_m: 0.7
+                        height_ft: 2.3
+                        avg_max_min: Avg
+                        uniformity: 2.5:1 Avg:Min
+                      vertical:
+                        category: M
+                        lux: 145
+                        fc: 14.5
+                        height_m: 1.1
+                        height_ft: 3.6
+                        avg_max_min: Avg
+                        uniformity: 4:1 Avg:Min
+                      tm24:
+                        eligible: true
+                      footnotes: 1. ILLUSTRATIVE footnote attached to this row.
+                      footnote_marks:
+                        levels:
+                          '2':
+                          - 1
+                      general_notes: ILLUSTRATIVE general note of the table.
+                      source:
+                        standard_id: RP-3-20
+                        designation: ANSI/IES RP-3-20
+                        title: 'Recommended Practice: Lighting Educational Facilities'
+                        table_ref: Table A-1
+                        page: 45
+                        page_label: '41'
+                        url: https://lighting.ies.org/EXAMPL1#page=45
+                        citation: 'Illuminating Engineering Society. ANSI/IES RP-3-20 Recommended Practice:
+                          Lighting Educational Facilities, Table A-1, p. 41. New York: IES; 2020, https://lighting.ies.org/EXAMPL1#page=45.'
+                    - record_id: rec_7Ph2Rwwbe75IKYODl4HBEb
+                      rank: 2
+                      application:
+                        path:
+                        - Educational Facilities
+                        - Classrooms
+                        - Reading area
+                        area_or_task: Task
+                        indoor_outdoor: Indoor
+                      horizontal:
+                        category: O
+                        lux: 260
+                        fc: 26
+                        height_m: 0.7
+                        height_ft: 2.3
+                        avg_max_min: Avg
+                        uniformity: 2.5:1 Avg:Min
+                      tm24:
+                        eligible: false
+                      general_notes: ILLUSTRATIVE general note of the table.
+                      source:
+                        standard_id: RP-3-20
+                        designation: ANSI/IES RP-3-20
+                        title: 'Recommended Practice: Lighting Educational Facilities'
+                        table_ref: Table A-1
+                        page: 45
+                        page_label: '41'
+                        url: https://lighting.ies.org/EXAMPL1#page=45
+                        citation: 'Illuminating Engineering Society. ANSI/IES RP-3-20 Recommended Practice:
+                          Lighting Educational Facilities, Table A-1, p. 41. New York: IES; 2020, https://lighting.ies.org/EXAMPL1#page=45.'
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+                      budget:
+                        limited: false
+                        remaining:
+                          daily: 38
+                          rolling_30d: 248
+                          coverage: 398
+                repeatInLux:
+                  summary: 'Illustrative: repeat of a known record, in lux'
+                  value:
+                    request_id: req_6ee19440c86b86213eab3339
+                    data:
+                    - record_id: rec_qn4B0LOaykSFUiigfsJC-L
+                      rank: 1
+                      application:
+                        path:
+                        - Educational Facilities
+                        - Classrooms
+                        - General instruction
+                        area_or_task: Task
+                        indoor_outdoor: Indoor
+                      horizontal:
+                        category: P
+                        lux: 410
+                        height_m: 0.7
+                        avg_max_min: Avg
+                        uniformity: 2.5:1 Avg:Min
+                      vertical:
+                        category: M
+                        lux: 145
+                        height_m: 1.1
+                        avg_max_min: Avg
+                        uniformity: 4:1 Avg:Min
+                      tm24:
+                        eligible: true
+                      footnotes: 1. ILLUSTRATIVE footnote attached to this row.
+                      footnote_marks:
+                        levels:
+                          '2':
+                          - 1
+                      general_notes: ILLUSTRATIVE general note of the table.
+                      source:
+                        standard_id: RP-3-20
+                        designation: ANSI/IES RP-3-20
+                        title: 'Recommended Practice: Lighting Educational Facilities'
+                        table_ref: Table A-1
+                        page: 45
+                        page_label: '41'
+                        url: https://lighting.ies.org/EXAMPL1#page=45
+                        citation: 'Illuminating Engineering Society. ANSI/IES RP-3-20 Recommended Practice:
+                          Lighting Educational Facilities, Table A-1, p. 41. New York: IES; 2020, https://lighting.ies.org/EXAMPL1#page=45.'
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+                      budget:
+                        limited: false
+                        remaining:
+                          daily: 38
+                          rolling_30d: 248
+                          coverage: 398
+                limitPair:
+                  summary: 'Illustrative: outdoor limit pair'
+                  value:
+                    request_id: req_b21349c3fa020ad598fcc0ae
+                    data:
+                    - record_id: rec_517sJna3TPvadNNI1togHF
+                      rank: 1
+                      application:
+                        path:
+                        - Exterior Areas
+                        - Parking lots
+                        - Drive aisles
+                        area_or_task: Area
+                        indoor_outdoor: Outdoor
+                      horizontal:
+                        lux: 3.3
+                        lux_max: 7.7
+                        fc: 0.33
+                        fc_max: 0.77
+                        avg_max_min: Avg
+                        uniformity: 6:1 Avg:Min
+                      limit_qualifier: avg.
+                      tm24:
+                        eligible: false
+                      outdoor:
+                        lighting_zone: LZ2
+                        curfew_dimming: ILLUSTRATIVE curfew guidance
+                        max_glare_rating: G9
+                        max_uplight: U9
+                      source:
+                        standard_id: RP-43-25
+                        designation: ANSI/IES RP-43-25
+                        title: 'Recommended Practice: Lighting Exterior Applications'
+                        table_ref: Table B-1
+                        page: 60
+                        url: https://lighting.ies.org/EXAMPL3#page=60
+                        citation: 'Illuminating Engineering Society. ANSI/IES RP-43-25 Recommended Practice:
+                          Lighting Exterior Applications, Table B-1, p. 60. New York: IES; 2025, https://lighting.ies.org/EXAMPL3#page=60.'
+                      authority_notice: IES standards and guidance do not supersede applicable laws, codes,
+                        regulations, or project-specific requirements. For projects involving life safety,
+                        emergency systems, healthcare facilities, public safety, energy compliance, or
+                        other regulated applications, consult the applicable codes and coordinate with
+                        the Authority Having Jurisdiction (AHJ).
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+                      budget:
+                        limited: false
+                        remaining:
+                          daily: 36
+                          rolling_30d: 246
+                          coverage: 396
+                empty:
+                  summary: 'Illustrative: no results'
+                  value:
+                    request_id: req_e96de2979be0c5ac02ac23ac
+                    data: []
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+                      budget:
+                        limited: false
+                        remaining:
+                          daily: 36
+                          rolling_30d: 246
+                          coverage: 396
+                partlyWithheld:
+                  summary: 'Illustrative: known records returned, a new one withheld'
+                  value:
+                    request_id: req_4d4d977d3f8544d6da71a29e
+                    data:
+                    - record_id: rec_qn4B0LOaykSFUiigfsJC-L
+                      rank: 1
+                      application:
+                        path:
+                        - Educational Facilities
+                        - Classrooms
+                        - General instruction
+                        area_or_task: Task
+                        indoor_outdoor: Indoor
+                      horizontal:
+                        category: P
+                        lux: 410
+                        fc: 41
+                        height_m: 0.7
+                        height_ft: 2.3
+                        avg_max_min: Avg
+                        uniformity: 2.5:1 Avg:Min
+                      vertical:
+                        category: M
+                        lux: 145
+                        fc: 14.5
+                        height_m: 1.1
+                        height_ft: 3.6
+                        avg_max_min: Avg
+                        uniformity: 4:1 Avg:Min
+                      tm24:
+                        eligible: true
+                      footnotes: 1. ILLUSTRATIVE footnote attached to this row.
+                      footnote_marks:
+                        levels:
+                          '2':
+                          - 1
+                      general_notes: ILLUSTRATIVE general note of the table.
+                      source:
+                        standard_id: RP-3-20
+                        designation: ANSI/IES RP-3-20
+                        title: 'Recommended Practice: Lighting Educational Facilities'
+                        table_ref: Table A-1
+                        page: 45
+                        page_label: '41'
+                        url: https://lighting.ies.org/EXAMPL1#page=45
+                        citation: 'Illuminating Engineering Society. ANSI/IES RP-3-20 Recommended Practice:
+                          Lighting Educational Facilities, Table A-1, p. 41. New York: IES; 2020, https://lighting.ies.org/EXAMPL1#page=45.'
+                    - record_id: rec_7Ph2Rwwbe75IKYODl4HBEb
+                      rank: 2
+                      application:
+                        path:
+                        - Educational Facilities
+                        - Classrooms
+                        - Reading area
+                        area_or_task: Task
+                        indoor_outdoor: Indoor
+                      horizontal:
+                        category: O
+                        lux: 260
+                        fc: 26
+                        height_m: 0.7
+                        height_ft: 2.3
+                        avg_max_min: Avg
+                        uniformity: 2.5:1 Avg:Min
+                      tm24:
+                        eligible: false
+                      general_notes: ILLUSTRATIVE general note of the table.
+                      source:
+                        standard_id: RP-3-20
+                        designation: ANSI/IES RP-3-20
+                        title: 'Recommended Practice: Lighting Educational Facilities'
+                        table_ref: Table A-1
+                        page: 45
+                        page_label: '41'
+                        url: https://lighting.ies.org/EXAMPL1#page=45
+                        citation: 'Illuminating Engineering Society. ANSI/IES RP-3-20 Recommended Practice:
+                          Lighting Educational Facilities, Table A-1, p. 41. New York: IES; 2020, https://lighting.ies.org/EXAMPL1#page=45.'
+                    - rank: 3
+                      withheld: true
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+                      budget:
+                        limited: true
+                        reason: daily
+                        remaining:
+                          daily: 0
+                          rolling_30d: 210
+                          coverage: 360
+                perStandard:
+                  summary: 'Illustrative: withheld by the per-standard cap'
+                  value:
+                    request_id: req_ba110b459cdf5036e0f35847
+                    data:
+                    - rank: 1
+                      withheld: true
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+                      budget:
+                        limited: true
+                        reason: per_standard
+                        remaining:
+                          daily: 35
+                          rolling_30d: 238
+                          coverage: 388
+        '400':
+          description: 'The request is not valid. Uses request quota, except the plain http case. X-RateLimit-*
+            headers are present once the key has been accepted, except where noted in the API description.
+            Codes: `invalid_request`, `invalid_json`, `unknown_field`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                unknownField:
+                  summary: Unknown body field
+                  value:
+                    request_id: req_3ecd69d73362a910ec23626f
+                    error:
+                      code: unknown_field
+                      message: The request contains a field this endpoint does not accept.
+                      field: filters.building_type
+                badLimit:
+                  summary: Value out of range
+                  value:
+                    request_id: req_c19b6c46f60ab84c41ab5b13
+                    error:
+                      code: invalid_request
+                      message: limit must be a whole number from 1 to 5.
+                      field: limit
+                invalidJson:
+                  summary: Body is not JSON
+                  value:
+                    request_id: req_3d538f83c8d805f2adf2f331
+                    error:
+                      code: invalid_json
+                      message: The request body is not valid JSON.
+                plainHttp:
+                  summary: Plain http in production
+                  value:
+                    request_id: req_8742abb811de477fe7c84661
+                    error:
+                      code: invalid_request
+                      message: Use https. Replace any key sent over plain http.
+        '401':
+          description: 'Missing, malformed, unknown, revoked or expired key. All give the same answer.
+            No request quota is used. Codes: `invalid_key`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            WWW-Authenticate:
+              $ref: '#/components/headers/WWW-Authenticate'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                noKey:
+                  summary: No key
+                  value:
+                    request_id: req_be50587152d20a60d75a5423
+                    error:
+                      code: invalid_key
+                      message: 'A valid API key is required: Authorization: Bearer <key>.'
+        '403':
+          description: 'The account is suspended, its agreement has ended, or the caller address is not
+            allowed (no request quota used). Or the account lacks the scope (no request quota used). Or
+            the named standard is not licensed (uses request quota). Codes: `partner_suspended`, `ip_not_allowed`,
+            `scope_not_granted`, `standard_not_licensed`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                suspended:
+                  summary: Account suspended
+                  value:
+                    request_id: req_4ff19c61e666522fc327e10d
+                    error:
+                      code: partner_suspended
+                      message: API access for this account is suspended. Contact IES.
+                agreementEnded:
+                  summary: Agreement ended
+                  value:
+                    request_id: req_109e197e3623f0d1b858e782
+                    error:
+                      code: partner_suspended
+                      message: The agreement for this account has ended. Contact IES.
+                address:
+                  summary: Address not allowed
+                  value:
+                    request_id: req_480f42f492488a7b99839641
+                    error:
+                      code: ip_not_allowed
+                      message: This address is not on the allowlist for this account.
+                scope:
+                  summary: Scope not granted
+                  value:
+                    request_id: req_317eb1842a6135502ca1edd7
+                    error:
+                      code: scope_not_granted
+                      message: This account does not include the scope this endpoint requires.
+                notLicensed:
+                  summary: Standard not licensed
+                  value:
+                    request_id: req_bdb6240c8b0224ad1cea436e
+                    error:
+                      code: standard_not_licensed
+                      message: This standard is not included in your license.
+        '404':
+          description: 'Unknown path or host, or the API is switched off (no request quota used). Or the
+            named standard is unknown (uses request quota). Codes: `not_found`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                apiOff:
+                  summary: Wrong path or host, or the API is switched off
+                  value:
+                    request_id: req_cf187a08dfc48f74d6b7bde3
+                    error:
+                      code: not_found
+                      message: Not found.
+                unknownStandard:
+                  summary: Unknown standard
+                  value:
+                    request_id: req_44de8d679b564963b327b9ca
+                    error:
+                      code: not_found
+                      message: Not found.
+        '410':
+          description: 'The named edition has been superseded. Uses request quota. Codes: `standard_superseded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                superseded:
+                  summary: Superseded edition
+                  value:
+                    request_id: req_f03932915577edf26c64a386
+                    error:
+                      code: standard_superseded
+                      message: This edition has been superseded. Only current standards are available.
+                      superseded_by: RP-3-20
+        '413':
+          description: 'The body is over 4096 bytes. Uses request quota. Codes: `payload_too_large`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                tooLarge:
+                  summary: Body too large
+                  value:
+                    request_id: req_c6a14beb5370ba194b192eb1
+                    error:
+                      code: payload_too_large
+                      message: The request body is too large.
+        '415':
+          description: 'Content-Type is not application/json. Uses request quota. Codes: `unsupported_media_type`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                mediaType:
+                  summary: Wrong media type
+                  value:
+                    request_id: req_431271ec65b3d598077e1383
+                    error:
+                      code: unsupported_media_type
+                      message: Send the request body as application/json.
+        '422':
+          description: 'The query cannot be used. Uses request quota. Codes: `query_too_short`, `query_too_long`,
+            `query_refused`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                tooShort:
+                  summary: Query too short
+                  value:
+                    request_id: req_6ae175589cd4b51063aa01fb
+                    error:
+                      code: query_too_short
+                      message: The query is too short.
+                refused:
+                  summary: Query refused
+                  value:
+                    request_id: req_87fa64c294826f6fcbdd6052
+                    error:
+                      code: query_refused
+                      message: This query cannot be answered. Ask about a lighting application or topic.
+        '429':
+          description: 'A request quota or burst limit is exceeded. No request quota is used. X-RateLimit-*
+            always describe the minute window, also for a daily or monthly refusal. They are absent on
+            the 429 for repeated bad keys. An exhausted disclosure budget is not a 429. Codes: `rate_limited`,
+            `daily_quota_exceeded`, `monthly_quota_exceeded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                rate:
+                  summary: Per-minute limit
+                  value:
+                    request_id: req_896f09ed29369190158695d1
+                    error:
+                      code: rate_limited
+                      message: Too many requests. Retry after the time in Retry-After.
+                daily:
+                  summary: Daily quota
+                  value:
+                    request_id: req_236eb3d5084cc9af1e6e9569
+                    error:
+                      code: daily_quota_exceeded
+                      message: The daily request quota is used up.
+        '500':
+          description: 'Unexpected failure. No detail is given; quote request_id to IES. Uses request
+            quota if raised after the quota was counted. Codes: `internal_error`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: 'Temporarily unavailable. No Retry-After is sent. Uses request quota only if raised
+            after the quota was counted. Codes: `service_unavailable`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                unavailable:
+                  summary: Service unavailable
+                  value:
+                    request_id: req_ceeb60fc49c30f3597aec1c2
+                    error:
+                      code: service_unavailable
+                      message: The service is temporarily unavailable. Try again shortly.
+  /passages/search:
+    post:
+      operationId: searchPassages
+      tags:
+      - Search
+      summary: Search passages
+      description: |-
+        Returns short openings of running text from current standards, best match first; an empty list when nothing is relevant enough. Tables, notes, references, definitions, formula-only text, front and procedural matter, and text from pages that hold illuminance table rows are never served. Without the illuminance scope, passages that state an illuminance value are also left out. A passage is 1 unit. Running out of a disclosure budget is not an error: the answer is 200 and each record not allowed is replaced by {"rank": n, "withheld": true}. No paging. URL query parameters are not accepted.
+
+        Required scope: `passages`.
+      parameters:
+      - $ref: '#/components/parameters/XEndUser'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PassageSearchRequest'
+            examples:
+              glare:
+                summary: Illustrative
+                value:
+                  query: reducing glare in classrooms
+                  limit: 2
+      responses:
+        '200':
+          description: Success.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - request_id
+                - data
+                - meta
+                properties:
+                  request_id:
+                    $ref: '#/components/schemas/RequestId'
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PassageResult'
+                    maxItems: 5
+                  meta:
+                    $ref: '#/components/schemas/SearchMeta'
+              examples:
+                glare:
+                  summary: 'Illustrative: passages'
+                  value:
+                    request_id: req_c97dcbba16a471960b2bef57
+                    data:
+                    - passage_id: rec_xVDZkUSnYPcRf5TjyZHGFh
+                      rank: 1
+                      text: ILLUSTRATIVE passage. Luminaires in a teaching space should be positioned
+                        so that bright surfaces stay out of the usual directions of view. Where a display
+                        is used, the designer should check the reflections that a seated student would
+                        see, and should allow the front of the room
+                      truncated: true
+                      formula_omitted: false
+                      section: '3.2'
+                      section_title: Visual Comfort
+                      section_path:
+                      - 3 Classrooms
+                      - 3.2 Visual Comfort
+                      source:
+                        standard_id: RP-3-20
+                        designation: ANSI/IES RP-3-20
+                        title: 'Recommended Practice: Lighting Educational Facilities'
+                        page: 18
+                        page_label: '14'
+                        url: https://lighting.ies.org/EXAMPL1#page=18
+                        citation: 'Illuminating Engineering Society. ANSI/IES RP-3-20 Recommended Practice:
+                          Lighting Educational Facilities, Section 3.2, p. 14. New York: IES; 2020, https://lighting.ies.org/EXAMPL1#page=18.'
+                    - passage_id: rec_Cc8E9igk_j3_OlW_st2vh_
+                      rank: 2
+                      text: ILLUSTRATIVE passage. A short passage is returned whole.
+                      truncated: false
+                      formula_omitted: false
+                      source:
+                        standard_id: RP-10-20
+                        designation: ANSI/IES RP-10-20
+                        title: 'Recommended Practice: Lighting Common Applications'
+                        page: 22
+                        url: https://lighting.ies.org/EXAMPL2#page=22
+                        citation: 'Illuminating Engineering Society. ANSI/IES RP-10-20 Recommended Practice:
+                          Lighting Common Applications, p. 22. New York: IES; 2020, https://lighting.ies.org/EXAMPL2#page=22.'
+                    meta:
+                      terms:
+                        cache_ttl_hours: 24
+                        attribution: © Illuminating Engineering Society (IES). Used under license.
+                        redistribution_prohibited: true
+                        ai_training_prohibited: true
+                        terms_version: 2026-12
+                      budget:
+                        limited: false
+                        remaining:
+                          daily: 58
+                          rolling_30d: 398
+                          coverage: 1498
+        '400':
+          description: 'The request is not valid. Uses request quota, except the plain http case. X-RateLimit-*
+            headers are present once the key has been accepted, except where noted in the API description.
+            Codes: `invalid_request`, `invalid_json`, `unknown_field`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                unknownField:
+                  summary: Unknown body field
+                  value:
+                    request_id: req_3ecd69d73362a910ec23626f
+                    error:
+                      code: unknown_field
+                      message: The request contains a field this endpoint does not accept.
+                      field: filters.building_type
+                badLimit:
+                  summary: Value out of range
+                  value:
+                    request_id: req_c19b6c46f60ab84c41ab5b13
+                    error:
+                      code: invalid_request
+                      message: limit must be a whole number from 1 to 5.
+                      field: limit
+                invalidJson:
+                  summary: Body is not JSON
+                  value:
+                    request_id: req_3d538f83c8d805f2adf2f331
+                    error:
+                      code: invalid_json
+                      message: The request body is not valid JSON.
+                plainHttp:
+                  summary: Plain http in production
+                  value:
+                    request_id: req_8742abb811de477fe7c84661
+                    error:
+                      code: invalid_request
+                      message: Use https. Replace any key sent over plain http.
+        '401':
+          description: 'Missing, malformed, unknown, revoked or expired key. All give the same answer.
+            No request quota is used. Codes: `invalid_key`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            WWW-Authenticate:
+              $ref: '#/components/headers/WWW-Authenticate'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                noKey:
+                  summary: No key
+                  value:
+                    request_id: req_be50587152d20a60d75a5423
+                    error:
+                      code: invalid_key
+                      message: 'A valid API key is required: Authorization: Bearer <key>.'
+        '403':
+          description: 'The account is suspended, its agreement has ended, or the caller address is not
+            allowed (no request quota used). Or the account lacks the scope (no request quota used). Or
+            the named standard is not licensed (uses request quota). Codes: `partner_suspended`, `ip_not_allowed`,
+            `scope_not_granted`, `standard_not_licensed`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                suspended:
+                  summary: Account suspended
+                  value:
+                    request_id: req_4ff19c61e666522fc327e10d
+                    error:
+                      code: partner_suspended
+                      message: API access for this account is suspended. Contact IES.
+                agreementEnded:
+                  summary: Agreement ended
+                  value:
+                    request_id: req_109e197e3623f0d1b858e782
+                    error:
+                      code: partner_suspended
+                      message: The agreement for this account has ended. Contact IES.
+                address:
+                  summary: Address not allowed
+                  value:
+                    request_id: req_480f42f492488a7b99839641
+                    error:
+                      code: ip_not_allowed
+                      message: This address is not on the allowlist for this account.
+                scope:
+                  summary: Scope not granted
+                  value:
+                    request_id: req_317eb1842a6135502ca1edd7
+                    error:
+                      code: scope_not_granted
+                      message: This account does not include the scope this endpoint requires.
+                notLicensed:
+                  summary: Standard not licensed
+                  value:
+                    request_id: req_bdb6240c8b0224ad1cea436e
+                    error:
+                      code: standard_not_licensed
+                      message: This standard is not included in your license.
+        '404':
+          description: 'Unknown path or host, or the API is switched off (no request quota used). Or the
+            named standard is unknown (uses request quota). Codes: `not_found`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                apiOff:
+                  summary: Wrong path or host, or the API is switched off
+                  value:
+                    request_id: req_cf187a08dfc48f74d6b7bde3
+                    error:
+                      code: not_found
+                      message: Not found.
+                unknownStandard:
+                  summary: Unknown standard
+                  value:
+                    request_id: req_44de8d679b564963b327b9ca
+                    error:
+                      code: not_found
+                      message: Not found.
+        '410':
+          description: 'The named edition has been superseded. Uses request quota. Codes: `standard_superseded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                superseded:
+                  summary: Superseded edition
+                  value:
+                    request_id: req_f03932915577edf26c64a386
+                    error:
+                      code: standard_superseded
+                      message: This edition has been superseded. Only current standards are available.
+                      superseded_by: RP-3-20
+        '413':
+          description: 'The body is over 4096 bytes. Uses request quota. Codes: `payload_too_large`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                tooLarge:
+                  summary: Body too large
+                  value:
+                    request_id: req_c6a14beb5370ba194b192eb1
+                    error:
+                      code: payload_too_large
+                      message: The request body is too large.
+        '415':
+          description: 'Content-Type is not application/json. Uses request quota. Codes: `unsupported_media_type`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                mediaType:
+                  summary: Wrong media type
+                  value:
+                    request_id: req_431271ec65b3d598077e1383
+                    error:
+                      code: unsupported_media_type
+                      message: Send the request body as application/json.
+        '422':
+          description: 'The query cannot be used. Uses request quota. Codes: `query_too_short`, `query_too_long`,
+            `query_refused`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                tooShort:
+                  summary: Query too short
+                  value:
+                    request_id: req_6ae175589cd4b51063aa01fb
+                    error:
+                      code: query_too_short
+                      message: The query is too short.
+                refused:
+                  summary: Query refused
+                  value:
+                    request_id: req_87fa64c294826f6fcbdd6052
+                    error:
+                      code: query_refused
+                      message: This query cannot be answered. Ask about a lighting application or topic.
+        '429':
+          description: 'A request quota or burst limit is exceeded. No request quota is used. X-RateLimit-*
+            always describe the minute window, also for a daily or monthly refusal. They are absent on
+            the 429 for repeated bad keys. An exhausted disclosure budget is not a 429. Codes: `rate_limited`,
+            `daily_quota_exceeded`, `monthly_quota_exceeded`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                rate:
+                  summary: Per-minute limit
+                  value:
+                    request_id: req_896f09ed29369190158695d1
+                    error:
+                      code: rate_limited
+                      message: Too many requests. Retry after the time in Retry-After.
+                daily:
+                  summary: Daily quota
+                  value:
+                    request_id: req_236eb3d5084cc9af1e6e9569
+                    error:
+                      code: daily_quota_exceeded
+                      message: The daily request quota is used up.
+        '500':
+          description: 'Unexpected failure. No detail is given; quote request_id to IES. Uses request
+            quota if raised after the quota was counted. Codes: `internal_error`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: 'Temporarily unavailable. No Retry-After is sent. Uses request quota only if raised
+            after the quota was counted. Codes: `service_unavailable`.'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                unavailable:
+                  summary: Service unavailable
+                  value:
+                    request_id: req_ceeb60fc49c30f3597aec1c2
+                    error:
+                      code: service_unavailable
+                      message: The service is temporarily unavailable. Try again shortly.
+components:
+  securitySchemes:
+    partnerKey:
+      type: http
+      scheme: bearer
+      bearerFormat: lens_sk_live_<keyId>_<secret>
+      description: 'Send `Authorization: Bearer <key>`. The key is `lens_sk_live_`, then a 10-character
+        key id (a-z, 2-7), `_`, and 64 lowercase hex characters. IES issues it and shows it once; it cannot
+        be recovered. Several keys can be live at once, for rotation.'
+  parameters:
+    StandardId:
+      name: standard_id
+      in: path
+      required: true
+      description: Catalogue id, exact and case-sensitive. Decoded once; "+" is a literal plus, so LM-79-19+E1
+        and LM-79-19%2BE1 both work. An id over 100 characters or badly encoded is a 404.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+      example: RP-3-20
+    XEndUser:
+      name: X-End-User
+      in: header
+      required: false
+      description: Optional opaque id of your end user. Stored only as a keyed hash specific to your account.
+        Over 128 characters is 400 invalid_request. Do not send personal data.
+      schema:
+        type: string
+        maxLength: 128
+  headers:
+    X-Request-Id:
+      description: On every response. Equals request_id in the body.
+      schema:
+        $ref: '#/components/schemas/RequestId'
+    X-RateLimit-Limit:
+      description: Requests allowed per clock minute.
+      schema:
+        type: integer
+    X-RateLimit-Remaining:
+      description: Requests left in the current minute.
+      schema:
+        type: integer
+        minimum: 0
+    X-RateLimit-Reset:
+      description: Epoch seconds of the next minute.
+      schema:
+        type: integer
+    Retry-After:
+      description: Seconds to wait, at least 1.
+      schema:
+        type: integer
+        minimum: 1
+    WWW-Authenticate:
+      description: Always "Bearer".
+      schema:
+        type: string
+        const: Bearer
+  schemas:
+    RequestId:
+      type: string
+      pattern: ^req_[0-9a-f]{24}$
+      description: Identifier of this request. Equals the X-Request-Id header. Quote it to IES.
+    Terms:
+      type: object
+      description: Terms that apply to the data in the answer. Sent on every success.
+      required:
+      - cache_ttl_hours
+      - attribution
+      - redistribution_prohibited
+      - ai_training_prohibited
+      - terms_version
+      properties:
+        cache_ttl_hours:
+          type: integer
+          minimum: 0
+          maximum: 720
+          description: How long you may store answers, in hours. Set per partner, default 24. A contractual
+            term; the API does not enforce it, your agreement does.
+        attribution:
+          type: string
+          const: © Illuminating Engineering Society (IES). Used under license.
+        redistribution_prohibited:
+          type: boolean
+          const: true
+        ai_training_prohibited:
+          type: boolean
+          const: true
+        terms_version:
+          type: string
+          maxLength: 40
+          description: The terms version set for your account, or 2026-12 when IES set none.
+    BudgetRemaining:
+      type: object
+      required:
+      - daily
+      - rolling_30d
+      - coverage
+      properties:
+        daily:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: Units left after this request. null means unlimited.
+        rolling_30d:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: Units left after this request. null means unlimited.
+        coverage:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: Units left after this request. null means unlimited.
+    BudgetReason:
+      type: string
+      enum:
+      - daily
+      - rolling_30d
+      - coverage
+      - per_standard
+      description: Which budget withheld the best-ranked withheld record. If several refuse it, the longest-lasting
+        is named, in the order coverage, per_standard, rolling_30d, daily.
+    BudgetMeta:
+      type: object
+      description: State of the disclosure budget for this search. reason is present only when limited
+        is true. remaining does not show the per-standard cap, so a record can be withheld with reason
+        per_standard while all three numbers are above zero.
+      required:
+      - limited
+      - remaining
+      properties:
+        limited:
+          type: boolean
+          description: true when this answer holds at least one withheld placeholder.
+        reason:
+          $ref: '#/components/schemas/BudgetReason'
+        remaining:
+          $ref: '#/components/schemas/BudgetRemaining'
+    Meta:
+      type: object
+      required:
+      - terms
+      properties:
+        terms:
+          $ref: '#/components/schemas/Terms'
+    StandardsMeta:
+      type: object
+      required:
+      - terms
+      properties:
+        terms:
+          $ref: '#/components/schemas/Terms'
+        next_cursor:
+          type: string
+          description: Present only when another page exists. Opaque.
+    SearchMeta:
+      type: object
+      required:
+      - terms
+      - budget
+      properties:
+        terms:
+          $ref: '#/components/schemas/Terms'
+        budget:
+          $ref: '#/components/schemas/BudgetMeta'
+    ErrorCode:
+      type: string
+      enum:
+      - invalid_request
+      - invalid_json
+      - unknown_field
+      - invalid_cursor
+      - invalid_key
+      - partner_suspended
+      - ip_not_allowed
+      - scope_not_granted
+      - standard_not_licensed
+      - not_found
+      - method_not_allowed
+      - standard_superseded
+      - payload_too_large
+      - unsupported_media_type
+      - query_too_short
+      - query_too_long
+      - query_refused
+      - rate_limited
+      - daily_quota_exceeded
+      - monthly_quota_exceeded
+      - internal_error
+      - service_unavailable
+      description: Branch on this value, never on message.
+    Error:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: Fixed human-readable text. May change.
+        superseded_by:
+          type: string
+          description: 'standard_superseded only: the id of the replacement, when known.'
+        field:
+          type: string
+          description: 'unknown_field and invalid_request only: the offending field, parameter or header.
+            An unknown name is cut at 64 characters.'
+    ErrorEnvelope:
+      type: object
+      required:
+      - request_id
+      - error
+      properties:
+        request_id:
+          $ref: '#/components/schemas/RequestId'
+        error:
+          $ref: '#/components/schemas/Error'
+    QuotaWindow:
+      type: object
+      required:
+      - used
+      - limit
+      - remaining
+      - resets_at
+      properties:
+        used:
+          type: integer
+          minimum: 0
+          description: Requests used in this window, this call included.
+        limit:
+          type: integer
+          minimum: 0
+        remaining:
+          type: integer
+          minimum: 0
+        resets_at:
+          type: integer
+          description: Epoch seconds at which the window ends.
+    BudgetWindow:
+      type: object
+      required:
+      - used
+      - limit
+      - remaining
+      properties:
+        used:
+          type: integer
+          minimum: 0
+          description: Units used.
+        limit:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: null means unlimited.
+        remaining:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: null means unlimited.
+    KindBudget:
+      type: object
+      required:
+      - daily
+      - rolling_30d
+      - coverage
+      properties:
+        daily:
+          $ref: '#/components/schemas/BudgetWindow'
+        rolling_30d:
+          $ref: '#/components/schemas/BudgetWindow'
+        coverage:
+          $ref: '#/components/schemas/BudgetWindow'
+    Scope:
+      type: string
+      enum:
+      - catalog
+      - outline
+      - definitions
+      - illuminance
+      - passages
+    Me:
+      type: object
+      required:
+      - partner
+      - key
+      - scopes
+      - licensed_standards
+      - limits
+      - usage
+      - budgets
+      - terms
+      properties:
+        partner:
+          type: object
+          required:
+          - id
+          - name
+          - status
+          properties:
+            id:
+              type: string
+              pattern: ^ptn_.{12}$
+              description: ptn_ followed by 12 characters.
+            name:
+              type: string
+            status:
+              type: string
+              enum:
+              - active
+              - suspended
+              description: Always active here; a suspended partner receives 403.
+        key:
+          type: object
+          required:
+          - id
+          - label
+          - expires_at
+          properties:
+            id:
+              type: string
+              pattern: ^[a-z2-7]{10}$
+              description: The public part of the key.
+            label:
+              type:
+              - string
+              - 'null'
+              maxLength: 80
+            expires_at:
+              type:
+              - integer
+              - 'null'
+              description: Epoch seconds. null means the key does not expire.
+        scopes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Scope'
+          description: Data groups this account may use.
+        licensed_standards:
+          description: '"all" means all current standards, minus any IES withholds from every partner
+            (those are not listed). Otherwise the licensed ids, sorted.'
+          oneOf:
+          - type: string
+            const: all
+          - type: array
+            items:
+              type: string
+        limits:
+          type: object
+          required:
+          - rate_per_minute
+          - daily_requests
+          - monthly_requests
+          - snippet_chars
+          properties:
+            rate_per_minute:
+              type: integer
+              minimum: 0
+              maximum: 600
+            daily_requests:
+              type: integer
+              minimum: 0
+            monthly_requests:
+              type: integer
+              minimum: 0
+            snippet_chars:
+              type: integer
+              minimum: 40
+              maximum: 500
+              description: Longest passage excerpt, in characters.
+        usage:
+          type: object
+          required:
+          - minute
+          - day
+          - month
+          properties:
+            minute:
+              $ref: '#/components/schemas/QuotaWindow'
+            day:
+              $ref: '#/components/schemas/QuotaWindow'
+            month:
+              $ref: '#/components/schemas/QuotaWindow'
+        budgets:
+          type: object
+          description: Disclosure budgets in units. Present even without the matching scope. The per-standard
+            cap is not shown.
+          required:
+          - illuminance
+          - passage
+          properties:
+            illuminance:
+              $ref: '#/components/schemas/KindBudget'
+            passage:
+              $ref: '#/components/schemas/KindBudget'
+        terms:
+          $ref: '#/components/schemas/Terms'
+    UsageDay:
+      type: object
+      required:
+      - day
+      - requests
+      - errors
+      - results
+      - new_records
+      - withheld
+      properties:
+        day:
+          type: string
+          format: date
+          description: UTC day.
+        requests:
+          type: integer
+          minimum: 0
+          description: Billable requests.
+        errors:
+          type: integer
+          minimum: 0
+          description: Refusals included, so this can exceed requests.
+        results:
+          type: integer
+          minimum: 0
+          description: Records or rows returned. Withheld placeholders are not counted.
+        new_records:
+          type: integer
+          minimum: 0
+          description: Records given out for the first time (records, not units).
+        withheld:
+          type: integer
+          minimum: 0
+    UsageEndpoint:
+      type: object
+      required:
+      - endpoint
+      - requests
+      - errors
+      - results
+      - new_records
+      - withheld
+      properties:
+        endpoint:
+          type: string
+          description: Method and route template, for example "POST /illuminance/search", or "rejected:<error
+            code>" for calls refused before the request quota was counted (those have requests 0).
+        requests:
+          type: integer
+          minimum: 0
+          description: Billable requests.
+        errors:
+          type: integer
+          minimum: 0
+          description: Refusals included, so this can exceed requests.
+        results:
+          type: integer
+          minimum: 0
+          description: Records or rows returned. Withheld placeholders are not counted.
+        new_records:
+          type: integer
+          minimum: 0
+          description: Records given out for the first time (records, not units).
+        withheld:
+          type: integer
+          minimum: 0
+    Usage:
+      type: object
+      required:
+      - days
+      - by_endpoint
+      properties:
+        days:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsageDay'
+          description: Newest first. Days without traffic are left out.
+        by_endpoint:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsageEndpoint'
+          description: Most requests first.
+    Collection:
+      type: object
+      required:
+      - name
+      - standard_count
+      properties:
+        name:
+          type: string
+          description: Usable as the collection parameter of GET /standards.
+        standard_count:
+          type: integer
+          minimum: 0
+          description: Current standards in the collection that you are licensed for. A standard filed
+            under two collections counts in both.
+    IlluminanceTableRef:
+      type: object
+      required:
+      - title
+      properties:
+        title:
+          type: string
+        page_label:
+          type: string
+          description: Page number printed on the page.
+        url:
+          type: string
+          format: uri
+          description: Link into the IES Lighting Library.
+    Standard:
+      type: object
+      description: A current standard. Unknown values are omitted, not sent as null.
+      required:
+      - standard_id
+      - designation
+      - title
+      - has_illuminance_tables
+      properties:
+        standard_id:
+          type: string
+          description: Catalogue id, for example RP-10-20 or LM-79-19+E1. Case-sensitive.
+        designation:
+          type: string
+          description: Full designation; the id when none is stored.
+        title:
+          type: string
+          description: Title; the designation when none is stored.
+        year:
+          type: integer
+          description: Catalogue year.
+        published_date:
+          type: string
+          description: As stored.
+        committee:
+          type: string
+          description: Authoring committee. Omitted when the stored author is not a committee.
+        collection:
+          type: string
+          description: As stored; two names can be joined with " · ".
+        description:
+          type: string
+        page_count:
+          type: integer
+        cover_url:
+          type: string
+          format: uri
+          description: Cover image (https).
+        library_url:
+          type: string
+          format: uri
+          description: Front page in the IES Lighting Library, which applies its own access rules.
+        purchase_url:
+          type: string
+          format: uri
+          description: Store page.
+        has_illuminance_tables:
+          type: boolean
+        illuminance_tables:
+          type: array
+          items:
+            $ref: '#/components/schemas/IlluminanceTableRef'
+          description: GET /standards/{standard_id} only; omitted when empty. Titles and pages, no values.
+    OutlineEntry:
+      type: object
+      required:
+      - title
+      properties:
+        number:
+          type: string
+          description: Heading number, when it has one.
+        title:
+          type: string
+        page:
+          type: integer
+          description: PDF page index, which is what the link counts in. Omitted when unknown.
+        page_label:
+          type: string
+          description: Page number printed on the page, when the document has printed labels.
+        url:
+          type: string
+          format: uri
+          description: Link to the page.
+    Outline:
+      type: object
+      required:
+      - standard
+      - entries
+      properties:
+        standard:
+          type: object
+          required:
+          - standard_id
+          - designation
+          - title
+          properties:
+            standard_id:
+              type: string
+            designation:
+              type: string
+            title:
+              type: string
+            library_url:
+              type: string
+              format: uri
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/OutlineEntry'
+          description: Empty when no outline is stored.
+    Definition:
+      type: object
+      required:
+      - term
+      - text
+      - citation
+      properties:
+        term:
+          type: string
+        clause:
+          type: string
+        text:
+          type: string
+          description: Full definition text.
+        source_url:
+          type: string
+          format: uri
+        citation:
+          type: string
+    Source:
+      type: object
+      required:
+      - standard_id
+      - designation
+      - title
+      - citation
+      properties:
+        standard_id:
+          type: string
+        designation:
+          type: string
+        title:
+          type: string
+        table_ref:
+          type: string
+          description: Table reference. Never present on a passage.
+        page:
+          type: integer
+          description: PDF page index.
+        page_label:
+          type: string
+          description: Page number printed on the page.
+        url:
+          type: string
+          format: uri
+          description: 'IES Lighting Library link, with #page=N when the page is known.'
+        citation:
+          type: string
+          description: Ready-made citation.
+    IlluminancePlane:
+      type: object
+      description: One illuminance plane. Every member is optional. Values are as printed, never converted
+        or rounded.
+      properties:
+        category:
+          type: string
+          description: Illuminance category.
+        lux:
+          type: number
+          description: Value in lux; the lower limit of a lower/upper pair.
+        lux_max:
+          type: number
+          description: Upper limit in lux, for a pair.
+        fc:
+          type: number
+          description: Value in footcandles; the lower limit of a pair.
+        fc_max:
+          type: number
+          description: Upper limit in footcandles, for a pair.
+        height_m:
+          type: number
+        height_ft:
+          type: number
+        avg_max_min:
+          type: string
+        uniformity:
+          type: string
+        cv:
+          type: number
+        ratio_basis:
+          type: string
+        notes:
+          type: string
+    IlluminanceRecord:
+      type: object
+      description: 'One illuminance recommendation. IES requires a value to travel with its context: show
+        its notes and footnotes with it. Unknown values are omitted.'
+      required:
+      - record_id
+      - rank
+      - application
+      - tm24
+      - source
+      properties:
+        record_id:
+          type: string
+          pattern: ^rec_[A-Za-z0-9_-]{22}$
+          description: Stable for your account while the row content is unchanged; differs between partners.
+            A record cannot be fetched by id in v1.
+        rank:
+          type: integer
+          minimum: 1
+          description: 1 is the best match.
+        application:
+          type: object
+          required:
+          - path
+          properties:
+            path:
+              type: array
+              items:
+                type: string
+              description: Table hierarchy, broadest first.
+            area_or_task:
+              type: string
+              description: Whether the value applies to an area or a task.
+            indoor_outdoor:
+              type: string
+            sub_category:
+              type: string
+            veiling_risk:
+              type: string
+            class_of_play:
+              type: string
+              description: For sports lighting.
+        horizontal:
+          $ref: '#/components/schemas/IlluminancePlane'
+        vertical:
+          $ref: '#/components/schemas/IlluminancePlane'
+        task:
+          $ref: '#/components/schemas/IlluminancePlane'
+        limit_qualifier:
+          type: string
+          description: For a lower/upper limit pair, how the limits are measured.
+        tm24:
+          type: object
+          description: TM-24 eligibility of the row.
+          required:
+          - eligible
+          properties:
+            eligible:
+              type: boolean
+            notes:
+              type: string
+        outdoor:
+          type: object
+          description: Outdoor rows only.
+          properties:
+            lighting_zone:
+              type: string
+            curfew_dimming:
+              type: string
+            max_glare_rating:
+              type: string
+            max_uplight:
+              type: string
+            spectrum_guidance:
+              type: string
+            controls_required:
+              type: string
+        footnotes:
+          type: string
+          description: Footnote text for the row.
+        footnote_marks:
+          type: object
+          properties:
+            levels:
+              type: object
+              additionalProperties:
+                type: array
+                items:
+                  type: integer
+              description: Key is an index into application.path as a string ("0", "1"), or "sub_category".
+                Value is a list of footnote numbers.
+            row:
+              type: array
+              items:
+                type: integer
+              description: Footnote numbers on the row.
+            columns:
+              type: object
+              additionalProperties: false
+              properties:
+                glare:
+                  type: array
+                  items:
+                    type: integer
+                uplight:
+                  type: array
+                  items:
+                    type: integer
+                controls:
+                  type: array
+                  items:
+                    type: integer
+                spectrum:
+                  type: array
+                  items:
+                    type: integer
+        general_notes:
+          type: string
+          description: Must be shown with the value.
+        application_notes:
+          type: string
+          description: Must be shown with the value.
+        source:
+          $ref: '#/components/schemas/Source'
+        authority_notice:
+          type: string
+          description: Fixed notice about the Authority Having Jurisdiction (AHJ), on regulated topics.
+            Show it when present.
+    Passage:
+      type: object
+      required:
+      - passage_id
+      - rank
+      - text
+      - truncated
+      - formula_omitted
+      - source
+      properties:
+        passage_id:
+          type: string
+          pattern: ^rec_[A-Za-z0-9_-]{22}$
+          description: Same format and stability as record_id.
+        rank:
+          type: integer
+          minimum: 1
+        text:
+          type: string
+          maxLength: 500
+          description: The opening of the passage, cut at a word boundary to your snippet_chars. It is
+            never centred on your query.
+        truncated:
+          type: boolean
+          description: true when the standard has more text.
+        formula_omitted:
+          type: boolean
+          description: true when a formula was removed; read it in the standard.
+        section:
+          type: string
+        section_title:
+          type: string
+        section_path:
+          type: array
+          items:
+            type: string
+          description: '"number title" entries, chapter first.'
+        source:
+          $ref: '#/components/schemas/Source'
+        authority_notice:
+          type: string
+          description: As on an illuminance record.
+    Withheld:
+      type: object
+      description: Stands in the place of a record that a disclosure budget did not allow. It carries
+        nothing else. Test for withheld before reading other members.
+      additionalProperties: false
+      required:
+      - rank
+      - withheld
+      properties:
+        rank:
+          type: integer
+          minimum: 1
+        withheld:
+          type: boolean
+          const: true
+    IlluminanceResult:
+      oneOf:
+      - $ref: '#/components/schemas/IlluminanceRecord'
+      - $ref: '#/components/schemas/Withheld'
+    PassageResult:
+      oneOf:
+      - $ref: '#/components/schemas/Passage'
+      - $ref: '#/components/schemas/Withheld'
+    IlluminanceSearchRequest:
+      type: object
+      description: No member may be null. Unknown members are refused. The whole body is at most 4096
+        bytes of UTF-8.
+      additionalProperties: false
+      required:
+      - query
+      properties:
+        query:
+          type: string
+          minLength: 2
+          maxLength: 300
+          description: 2 to 300 characters, counted after trimming and after typographic quotes and dashes
+            are made plain. The schema limits apply to that trimmed form. Queries asking for deliberate
+            harm are refused.
+        filters:
+          type: object
+          additionalProperties: false
+          properties:
+            indoor_outdoor:
+              type: string
+              enum:
+              - Indoor
+              - Outdoor
+            standard_id:
+              type: string
+              minLength: 1
+              maxLength: 100
+              description: Catalogue id, exact and case-sensitive. Trimmed; not blank; at most 100 characters.
+            lighting_zone:
+              type: string
+              enum:
+              - LZ0
+              - LZ1
+              - LZ2
+              - LZ3
+              - LZ4
+              description: Lighting zone.
+        units:
+          type: string
+          enum:
+          - lux
+          - fc
+          - both
+          default: both
+          description: lux or fc drops the other system's value and height members. A row that prints
+            no value in the units asked for is not returned.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 5
+          default: 3
+          description: Most records to return.
+    PassageSearchRequest:
+      type: object
+      description: No member may be null. Unknown members are refused. The whole body is at most 4096
+        bytes of UTF-8.
+      additionalProperties: false
+      required:
+      - query
+      properties:
+        query:
+          type: string
+          minLength: 2
+          maxLength: 300
+          description: 2 to 300 characters, counted after trimming and after typographic quotes and dashes
+            are made plain. The schema limits apply to that trimmed form. Queries asking for deliberate
+            harm are refused.
+        filters:
+          type: object
+          additionalProperties: false
+          properties:
+            standard_id:
+              type: string
+              minLength: 1
+              maxLength: 100
+              description: Catalogue id, exact and case-sensitive. Trimmed; not blank; at most 100 characters.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 5
+          default: 5
+          description: Most passages to return.
