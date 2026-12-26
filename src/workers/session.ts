@@ -12,8 +12,9 @@
  *   requireReadAccess()   read API (/api/search etc.) — a valid ies_auth
  *                         cookie that passes the access decision, OR an
  *                         explicit LUCIUS_API_SECRET bearer (staff scripts).
- *   requireAdminAccess()  staff API (/api/admin/*, /api/ingest*) — the same
- *                         cookie, additionally carrying admin rights (the
+ *   requireAdminAccess()  staff API (/api/admin/*, /api/ingest*, the raw rows
+ *                         at /api/applications, the stored row at
+ *                         /api/standards/:id) — the same cookie, additionally carrying admin rights (the
  *                         IdP's `administrator` role, or a Lensy invite row
  *                         with role 'admin'), OR the same bearer for scripts.
  *
@@ -450,7 +451,8 @@ function originMismatch(request: Request): Response | null {
 /**
  * Gate for the read endpoints (/api/search, /api/applications, /api/standards,
  * /api/projects). Returns null when the request may proceed, else the 401/403
- * to short-circuit with.
+ * to short-circuit with. The raw rows under /api/applications pass this and
+ * then need requireAdminAccess as well.
  *
  * An explicit Authorization header is checked against LUCIUS_API_SECRET first
  * so staff scripts (test-search.js etc.) keep working without a cookie. No
@@ -469,8 +471,10 @@ export async function requireReadAccess(request: Request, env: Env): Promise<Res
 }
 
 /**
- * Gate for the endpoints that hand out STANDARDS CONTENT — search results and
- * the illuminance dataset. Returns null when the request may proceed.
+ * Gate for the endpoints that hand out STANDARDS CONTENT to members: search
+ * results and the application names. (The raw illuminance rows,
+ * /api/applications, are staff only: requireAdminAccess.) Returns null when the
+ * request may proceed.
  *
  * `requireReadAccess` answers "is this a real session?", and since the door
  * stopped denying `not_invited` that is true for every authenticated IES
@@ -510,8 +514,9 @@ export async function requireCorpusAccess(
 // ─── Admin/staff gate ─────────────────────────────────────────────────────────
 
 /**
- * Gate for every staff endpoint (/api/admin/*, /api/ingest*). Returns null when
- * the request may proceed, else the response to short-circuit with.
+ * Gate for every staff endpoint (/api/admin/*, /api/ingest*, the raw rows at
+ * /api/applications, and the stored row at /api/standards/:id). Returns null
+ * when the request may proceed, else the response to short-circuit with.
  *
  * Two ways in, in order:
  *  1. `Authorization: Bearer LUCIUS_API_SECRET` — scripts, cron, curl. A header

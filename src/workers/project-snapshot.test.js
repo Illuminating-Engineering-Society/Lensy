@@ -8,41 +8,16 @@
  * `project_applications.snapshot_data` is for. These tests lock in that the read
  * path prefers the snapshot and flags the divergence.
  *
- * The projection logic is small and pure, so it is re-stated here against the
- * same shapes `getProject` builds from D1. Verified against the live endpoint too
- * (a saved row survived both a re-numbering and a prune with its own values).
+ * Runs the real projection (`projectItemForReader`) on rows shaped as getProject
+ * reads them. The names come back inside the reduced snapshot; the illuminance
+ * values do not come back at all (project-data-exposure.test.js).
  */
 
 import { describe, it, expect } from 'vitest';
+import { projectItemForReader } from './api';
 
-// Mirrors the mapping in getProject() (src/workers/api.ts).
-function parseSnapshot(raw) {
-  if (typeof raw !== 'string' || !raw.trim()) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function project(rows) {
-  return rows.map(row => {
-    const snapshot = parseSnapshot(row.snapshot_data);
-    if (!snapshot) return { ...row, snapshotMissing: row.live_code == null };
-    const fromSnapshot = {
-      App: snapshot.App, App_s1: snapshot.App_s1, App_s2: snapshot.App_s2,
-      Standard: snapshot.Standard, Standard_Full: snapshot.Standard_Full,
-      Hor_Lux: snapshot.Hor_Lux, Hor_Fc: snapshot.Hor_Fc,
-      Ver_Lux: snapshot.Ver_Lux, Ver_Fc: snapshot.Ver_Fc,
-      Indoor_Outdoor: snapshot.Indoor_Outdoor,
-    };
-    const removed = row.live_code == null;
-    const moved = !removed && row.Standard != null &&
-      (row.App !== snapshot.App || row.App_s1 !== snapshot.App_s1 || row.Standard !== snapshot.Standard);
-    return { ...row, ...fromSnapshot, removedFromCorpus: removed, reindexed: moved };
-  });
-}
+const project = rows => rows.map(projectItemForReader);
+const shown = item => JSON.parse(item.snapshot_data);
 
 const SAVED = {
   App: 'Walkway', App_s1: 'Lz4', App_s2: null,
@@ -54,32 +29,32 @@ const savedRow = (live) => ({
   application_code: 'RP4325_0170',
   snapshot_data: JSON.stringify(SAVED),
   live_code: live ? 'RP4325_0170' : null,
-  ...(live || {}),
+  live_app: live?.App ?? null, live_app_s1: live?.App_s1 ?? null, live_standard: live?.Standard ?? null,
 });
 
 describe('project item projection', () => {
   it('shows the live row unflagged while the corpus still agrees', () => {
     const [item] = project([savedRow({ App: 'Walkway', App_s1: 'Lz4', Standard: 'RP-43-25', Hor_Lux: 10 })]);
-    expect(item.App).toBe('Walkway');
-    expect(item.Hor_Lux).toBe(10);
+    expect(shown(item).App).toBe('Walkway');
+    expect(item.snapshot_data).not.toContain('Hor_Lux');
     expect(item.removedFromCorpus).toBe(false);
     expect(item.reindexed).toBe(false);
   });
 
-  it('keeps the SAVED values when a re-ingest re-points the code elsewhere', () => {
+  it('keeps the SAVED names when a re-ingest re-points the code elsewhere', () => {
     // The live row is now a completely different application at 300 lx. Showing
     // that under the user's saved item would silently rewrite their schedule.
     const [item] = project([savedRow({ App: 'Loading dock', App_s1: 'General', Standard: 'RP-43-25', Hor_Lux: 300 })]);
-    expect(item.App).toBe('Walkway');
-    expect(item.Hor_Lux).toBe(10);
+    expect(shown(item).App).toBe('Walkway');
+    expect(item.snapshot_data).not.toContain('Hor_Lux');
     expect(item.reindexed).toBe(true);
     expect(item.removedFromCorpus).toBe(false);
   });
 
-  it('keeps the SAVED values when the prune removed the code', () => {
+  it('keeps the SAVED names when the prune removed the code', () => {
     const [item] = project([savedRow(null)]);
-    expect(item.App).toBe('Walkway');
-    expect(item.Hor_Lux).toBe(10);
+    expect(shown(item).App).toBe('Walkway');
+    expect(item.snapshot_data).not.toContain('Hor_Lux');
     expect(item.removedFromCorpus).toBe(true);
     expect(item.reindexed).toBe(false);
   });

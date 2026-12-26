@@ -248,7 +248,10 @@ They do **not make copying impossible**.
 - Rules on storage time, attribution, redistribution and AI training depend on
   the contract. The software does not enforce them.
 - The existing member website and IES Lens app are a **separate door**. These
-  limits do not apply to them.
+  limits do not apply to them. The member-side routes were tightened so they no
+  longer hand out the illuminance table in bulk, but a subscriber can still see
+  values through ordinary search, which has no daily cap; heavy use is flagged
+  after the fact, not blocked.
 
 Contract terms and careful choice of partners cover the rest.
 
@@ -372,8 +375,10 @@ Yes. A developer changes one setting and redeploys (publishes the updated
 system). Staff can still use the admin tab.
 
 **Does this affect member access to IES Lens?**
-Members' access and limits are unchanged. Partners have their own keys and rules,
-and receive no member data. Partner traffic runs on the same underlying system
+What members may access is unchanged, and the Partner API limits do not apply to
+them. The member side has its own new limits against bulk collection, and saved
+bookmarks no longer show illuminance values. Partners have their own keys and
+rules, and receive no member data. Partner traffic runs on the same underlying system
 as IES Lens.
 
 **Can a partner's users sign in with IES membership through this?**

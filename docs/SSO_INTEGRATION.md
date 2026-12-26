@@ -174,7 +174,7 @@ keeps working throughout.
 | SP registration (`lensy`, COOKIE, redirect allowlist, per-env) | AuthIES `scripts/seed-sps.ts` |
 | Cookie verify/decrypt + failure classification + access decision | `src/lib/sso.ts` (tests: `sso.test.js`) |
 | `GET /api/auth/me`, `POST /api/auth/dev-login` (never in prod), read-API gate | `src/workers/session.ts` |
-| `/login`, `/logout` redirects + gates on `/api/search`, `/api/applications`, `/api/standards`, `/api/projects` | `src/workers/api.ts` |
+| `/login`, `/logout` redirects + gates on `/api/search`, `/api/standards`, `/api/projects`; `/api/applications` (except `/names`) and the stored row of `/api/standards/:id` are staff only (`requireAdminAccess`) | `src/workers/api.ts` |
 | Frontend gate (hides app, sign-in / no-access / not-admin / misconfigured screens, user chip + Sign out) | `src/frontend/utils/auth-gate.js` (loaded first by `index.html`, `projects.html`, `admin/users.html`) |
 | Admin gate on `/api/admin/*` + `/api/ingest*` | `requireAdminAccess()` in `src/workers/session.ts` |
 | Guest allowlist + staff dashboard | `migrations/0007_invited_users.sql`, `/admin/users`, `src/workers/users.ts` |

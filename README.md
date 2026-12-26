@@ -452,12 +452,14 @@ search/UX overhaul):
      `--json` emits machine-readable output; `--verbose` shows the evidence for
      passes too.
 
-     Both scripts send `debug: true` on every search so the KV response cache is
-     bypassed — otherwise a check can pass on a payload cached before the fix
-     shipped, which is the exact failure they exist to catch.
+     `verify:feedback` sends `debug: true` on every search so the KV response
+     cache is bypassed (honoured only for staff, here the `LUCIUS_API_SECRET`
+     bearer) — otherwise a check can pass on a payload cached before the fix
+     shipped, which is the exact failure it exists to catch.
 
-6. **Rate limiting** — `/api/search` is capped at 60 req/min/IP via the
-   `SEARCH_RATE_LIMITER` binding in wrangler.toml (fails open if removed).
+6. **Rate limiting** — `/api/search` is capped at 60 req/min per IP and per
+   account via the `SEARCH_RATE_LIMITER` binding in wrangler.toml (fails open if
+   removed).
 7. **Caching** — searches, embeddings, and AI Guide summaries are KV-cached;
    every ingest bumps the corpus data-version, invalidating cached responses.
    After out-of-band D1 edits, call `POST /api/admin/flush-cache`.

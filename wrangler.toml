@@ -120,7 +120,8 @@ name = "SEND_EMAIL"
 binding = "AI"
 
 # ─── Rate Limiting: /api/search (Workers Rate Limiting API) ──────────────────
-# Protects the Workers AI budget from abusive clients. Keyed by client IP;
+# Protects the Workers AI budget from abusive clients. Asked twice per search,
+# keyed by client IP and then by account ("acct:<id>");
 # 60 searches/min is far above any human usage. The Worker fails OPEN if the
 # binding is missing or errors, so removing this block only removes the limit.
 [[unsafe.bindings]]
@@ -231,7 +232,8 @@ LENSY_SUBSCRIBER_ROLES = "lighting-library-full-access,lighting-library-sustaini
 # Two optional vars, both unset on purpose (the defaults are what is wanted):
 #
 # LENSY_STAFF_ROLES — comma-separated IdP role slugs that mark IES staff, whose
-#   searches the analytics leave out (#7). Unset = "administrator,ies-staff",
+#   searches the analytics leave out (#7) and who may use the search `debug`
+#   flag (cache bypass). Unset = "administrator,ies-staff",
 #   the two AuthIES itself treats as staff. A staff/admin INVITATION and the
 #   staff bearer always count as staff, whatever this says.
 # LENSY_SEARCH_ATTEMPTS — "off" stops recording the anonymous retry counter on
@@ -258,6 +260,17 @@ DEVICE_RESET_NOTIFY_EMAIL = "standards@ies.org"
 # "off" disables the cap entirely. Enforced in src/lib/session-cap.ts, fails
 # OPEN on KV trouble.
 LENSY_SESSION_CAP = "on"
+# ── Illuminance extraction guard (2026-12, migration 0035) ─────────────────────
+# Four optional vars, all unset on purpose (the defaults are what is wanted):
+#
+# LENSY_DAILY_PIN_CODES — distinct illuminance rows one account may open by
+#   clicking application suggestions per UTC day. Unset = 300, "off" = no limit.
+#   Over it the search still runs, without the picked rows on top.
+# LENSY_USAGE_ALERT_EMAIL — staff inbox for the daily heavy-use report. IES has
+#   not named one yet; until it is set the cron only logs. Never a placeholder.
+# LENSY_USAGE_ALERT_ROWS_DAY / LENSY_USAGE_ALERT_ROWS_7D — rows returned to one
+#   non-staff account before it is reported. Unset = 1500 a day, 5000 in 7 days.
+#   They only report: "Subscribers: No daily cap at this time."
 # ── Daily search cap for non-subscribers (client Teams update, 2026-09-08) ─────
 # "Subscribers: No daily cap at this time. Non-Subscribers: Enforce 20x daily
 # search cap (subject to change after usage data is available)."
@@ -407,7 +420,8 @@ custom_domain = true
 
 [triggers]
 # Daily at 10:00 UTC (06:00 ET): AI-grouped trending search topics for
-# /admin → Search analytics, and the one-month lease-expiry reminders
+# /admin → Search analytics, the one-month lease-expiry reminders, and the
+# heavy illuminance use report
 # (src/workers/api.ts `scheduled`).
 crons = ["0 10 * * *"]
 

@@ -16,8 +16,8 @@ Three words used throughout:
 - **Coverage**: everything first given to the partner since its coverage start
   date (the day it was created, or the day of the last coverage reset).
 
-Check the launch prerequisites in [Known limitations](#known-limitations) before
-opening the API.
+Before opening the API, read [Known limitations](#known-limitations), including
+what a member account can still collect outside the Partner API.
 
 ## Contents
 
@@ -141,11 +141,34 @@ Notes:
   be given (`MAX_RATE_PER_MINUTE` in `src/lib/partner-store.ts`). Change both
   together.
 
+### Member-side settings
+
+These belong to the member search, not the Partner API. They apply whether
+`PARTNER_API` is on or off. All four vars are optional and unset in
+`wrangler.toml`.
+
+| Name | Kind | Unset means | Meaning |
+|---|---|---|---|
+| `LENSY_DAILY_PIN_CODES` | var | 300 | Distinct illuminance rows one account may open per UTC day by clicking application suggestions. `"off"` or `"0"` removes the limit |
+| `LENSY_USAGE_ALERT_EMAIL` | var | the daily check only logs | One staff address for the heavy-use report. Never leave a placeholder here |
+| `LENSY_USAGE_ALERT_ROWS_DAY` | var | 1500 | Report a non-staff account that received more rows than this in a day. `"off"` or `"0"` disables |
+| `LENSY_USAGE_ALERT_ROWS_7D` | var | 5000 | The same over 7 days |
+| `SEARCH_RATE_LIMITER` | existing ratelimit binding | | 60 searches per 60 s, now counted per account as well as per address |
+
+`migrations/0035_search_extraction_guard.sql` adds `illuminance_rows` and
+`pinned_codes` to `search_usage_daily` and creates `search_pin_daily`.
+
 ## Launch checklist
 
 ### Before the first deploy
 
-- [ ] Close or accept the [launch prerequisites](#launch-prerequisites-in-the-member-facing-endpoints).
+- [ ] Confirm the code being deployed includes the member-route hardening
+      (commit c2083e6 and the later changes listed under
+      [Member-facing endpoints](#member-facing-endpoints)).
+- [ ] Record whether IES accepts what a subscriber can still collect through
+      search, or wants a subscriber cap (same section).
+- [ ] Name the inbox for `LENSY_USAGE_ALERT_EMAIL`. Until then the heavy-use
+      check only writes to the Worker log.
 - [ ] Settle the [open decisions](#open-decisions), at least plan numbers, terms,
       excluded standards and who receives alerts.
 - [ ] Check that no other Worker in the Cloudflare account uses ratelimit
@@ -155,8 +178,10 @@ Notes:
 
 ### Deploy order
 
-1. `npm run db:migrate:remote` (applies migration 0034). With the switch on and
-   the migration missing, every request with a well-formed key gets 503.
+1. `npm run db:migrate:remote` (applies migrations 0034 and 0035). Do this
+   **before** deploying the Worker. With the switch on and 0034 missing, every
+   request with a well-formed key gets 503. Without 0035 no search fails, but
+   clicked suggestions lose their picked rows and returned rows are not counted.
 2. Fill in `PARTNER_API_EXCLUDED_STANDARDS` and `PARTNER_API_ALERT_EMAIL`, keep
    `PARTNER_API = "off"`, and deploy (`npm run deploy`). The staff tab is now
    usable.
@@ -639,6 +664,10 @@ to the member search log.
 
 The daily job also runs while `PARTNER_API` is off.
 
+The member side keeps one short-lived table of its own, `search_pin_daily`
+(hashed row codes per account and day); the same job deletes each day once it is
+over. See [Member-facing endpoints](#member-facing-endpoints).
+
 ## Incident playbooks
 
 Worker logs: `npx wrangler tail`.
@@ -711,29 +740,68 @@ To stop one partner, suspend it instead.
   (CORS) access, a partner self-service portal, per-key limits or scopes, and
   prices or invoices.
 
-### Launch prerequisites in the member-facing endpoints
+### Member-facing endpoints
 
-These are in the existing IES Lens endpoints, not the Partner API. Partner keys do
-not open them. A person or program holding a member session does, and gets far
-more than a partner's budgets allow. Treat them as **launch prerequisites**: fix
-them, or record that IES accepts the risk.
+These are the existing IES Lens endpoints, not the Partner API. Partner keys do
+not open them. The routes that handed a member account far more than a partner's
+budgets allow have been closed or bounded. Confirm that the deployed Worker
+includes these changes.
 
 While IES Lens is in staff-only mode (the `LENSY_ACCESS_MODE` value in
 `wrangler.toml`; the switch on the /admin **Users** tab overrides it), only staff
-sessions pass. The exposure described below applies once sign-in is opened, so
-check the current mode.
+sessions pass, apart from the public pages and shared collection links.
+
+Closed by commit c2083e6:
 
 | Endpoint | What it does now | Who can call it |
 |---|---|---|
-| `GET /api/applications` and `/api/applications/:code` | `SELECT *` from the illuminance table: full rows. The list returns up to 200 rows per call, can be filtered by `standard` and `app`, and `active=0` includes inactive rows. No metering or per-account limit | Any `full`-tier session, or the staff bearer |
-| `GET /api/standards/:id` | `SELECT *` from `standards`: every column, including `tables_json` (tables extracted at ingest), section and outline data, and internal fields such as storage and viewer ids. Superseded editions included | **Any signed-in session**, whatever its tier, or the staff bearer |
-| `POST /api/search` with `"debug": true` | Skips the result and AI Guide caches, so each call does fresh AI work, and returns internal diagnostics (`_depDbg`) on edition comparisons. Not limited to staff | Anyone who may search |
+| `GET /api/applications` and `/api/applications/:code` | Full illuminance rows | IES administrators, or the staff bearer |
+| `GET /api/standards/:id` | Catalogue fields only. The stored row goes to administrators and the staff bearer | Any signed-in session |
+| `POST /api/search` with `"debug": true` | The flag is ignored unless the caller is staff; the search runs normally, with caching | Honoured for staff sessions (the test search analytics uses, which includes the `ies-staff` role and `staff` invitations) and the staff bearer |
 
-Suggested hardening: return a named list of columns from `/api/standards/:id`;
-restrict or remove the list and by-code routes of `/api/applications` (no page in
-`src/frontend` calls them, but the search box does call
-`/api/applications/names`, which returns names only and should stay); and honour
-`debug` only for staff.
+`/api/applications/names` (names only, never a value) stays open to anyone who
+may search. Only subscribers and staff get row codes with the names.
+
+Closed or bounded since:
+
+| What | What it does now | Who it applies to |
+|---|---|---|
+| Reading saved rows back (`GET /api/projects/:id`, its export, the responses to `PATCH`) | No illuminance values or table notes. The stored snapshot is kept whole, but only names are sent. One save takes at most 250 items, a collection holds 1,000, an account 500 collections | Every account, staff included |
+| Shared collection link | Sends named collection fields only, no longer the owner's email or internal columns | Anyone with the link |
+| Comma lists in search | At most 8 different parts are searched, the rest are dropped without a notice, and results stay within the request's limit. Usage counts it as that many searches | Every searcher |
+| Picked rows (`filters.application_codes`) | Honoured only when the query and codes are what one suggestion click sends | Subscribers. Ignored from non-subscribers; staff are not limited |
+| Daily allowance of picked rows | 300 distinct rows per account per UTC day (`LENSY_DAILY_PIN_CODES`). Over it the search runs without them | Subscribers |
+| Rate limit | 60 searches per minute per account, as well as per address. Approximate, and allows the request if the limiter fails | Every signed-in searcher; the address limit covers everyone |
+| Usage alerting | The daily job reports accounts over 1,500 rows in the last full day or 5,000 in the last 7, in the Worker log and to `LENSY_USAGE_ALERT_EMAIL`. It blocks nothing. The usage CSV export does not include the new columns yet | Non-staff accounts |
+
+With `LENSY_LITE` off, a search carries no account: picked rows are ignored unless
+the allowance is off, and nothing is counted per account.
+
+**Still open, whatever ships:** a subscriber can collect illuminance values
+through ordinary search, which has no daily cap. Detection reports it after the
+fact. IES must accept this or set a subscriber cap. The limits, assuming a table
+of about 2,500 rows:
+
+- By suggestion, 300 distinct rows per UTC day, so about 9 days for the table
+  (600 within minutes across midnight UTC). Neighbouring rows also come back and
+  do not count against the 300.
+- By ordinary search, about 50 rows per search and at most about 86. At 60
+  searches a minute the theoretical best case for the table is about 50
+  searches. Overlap between results will slow this; it has not been measured on
+  the live index.
+- About 700 rows a day stays under both alert levels and still takes the table in
+  about 4 days.
+
+Decisions for IES:
+
+- Accept collection through ordinary search in writing, or set a daily cap on
+  distinct rows. The 300-row allowance does not protect the table by itself.
+- "Staff" means two things. Raw rows and the stored standards row need
+  administrator rights or the bearer. `debug` also accepts the `ies-staff` role
+  and `staff` invitations. Confirm that non-administrator staff should have it.
+- Outlines (`/api/standards/:id/outline`) are open to every signed-in account,
+  whatever its tier.
+- Bookmarks no longer return values. Confirm that is what IES wants.
 
 ### Open decisions
 

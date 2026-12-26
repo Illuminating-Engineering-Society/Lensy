@@ -57,8 +57,13 @@ export interface ApplicationNamesPayload {
 }
 
 /** One hierarchy label as printed: whitespace collapsed, empty → dropped by the caller. */
-function cleanLabel(value: unknown): string {
+export function cleanLabel(value: unknown): string {
   return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+}
+
+/** A row's hierarchy as the page receives it: top level first, empty levels left out. */
+export function applicationPath(row: ApplicationNameRow): string[] {
+  return APPLICATION_PATH_COLUMNS.map(col => cleanLabel(row[col])).filter(Boolean);
 }
 
 /**
@@ -81,7 +86,7 @@ export function buildApplicationNames(
     const code = cleanLabel(row?.code);
     const standard = cleanLabel(row?.Standard);
     if (!code || !standard) continue;
-    const path = APPLICATION_PATH_COLUMNS.map(col => cleanLabel(row[col])).filter(Boolean);
+    const path = applicationPath(row);
     if (path.length === 0) continue;
 
     let s = standardIndex.get(standard);
@@ -110,6 +115,9 @@ export function buildApplicationNames(
  * `filters.application_codes` as sent by the page → the codes to pin: strings
  * shaped like a row code, de-duplicated, capped. Anything else yields [] —
  * the search then runs exactly as it would have without the field.
+ *
+ * SHAPE only. Whether a member's codes are honoured is `resolvePins`
+ * (lib/search-pins.ts).
  */
 export function pinnedApplicationCodes(filters: unknown): string[] {
   const raw = (filters as { application_codes?: unknown } | null | undefined)?.application_codes;
