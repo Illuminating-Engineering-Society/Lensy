@@ -25,6 +25,7 @@ import {
   type ApplicationNameRow,
 } from './application-names';
 import { usageDay } from './search-usage';
+import { normalizeTypography } from './query-expander';
 
 /** Distinct rows an account may open by name per UTC day, unless the var says otherwise. */
 export const DEFAULT_DAILY_PIN_CODES = 300;
@@ -39,7 +40,11 @@ export function dailyPinAllowance(env: { LENSY_DAILY_PIN_CODES?: string }): numb
   return /^[1-9]\d*$/.test(raw) ? Number(raw) : DEFAULT_DAILY_PIN_CODES;
 }
 
-const fold = (text: unknown): string => cleanLabel(text).toLowerCase();
+// Typography is folded on BOTH sides: handleSearch straightens curly quotes and
+// dashes in the query (stripQueryLabel → normalizeTypography) before it reaches
+// here, so a stored label like "Children’s play areas" would otherwise never
+// match the text of its own click and the reader would lose the pinned rows.
+const fold = (text: unknown): string => normalizeTypography(cleanLabel(text)).toLowerCase();
 
 /**
  * The codes one suggestion click can have sent with this query, or [].

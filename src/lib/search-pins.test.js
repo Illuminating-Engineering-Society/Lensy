@@ -43,6 +43,16 @@ describe('suggestionPins', () => {
     expect(checked).toBeGreaterThan(50);
   });
 
+  // handleSearch folds typography in the query (stripQueryLabel) before it
+  // gets here, so a label stored with a curly apostrophe or an en dash must
+  // still match the straightened text of its own click.
+  it('matches a label stored with typographic punctuation', () => {
+    const rows = [row('RP923_0900', 'RP-9-23', 'EXTERIOR', 'Children\u2019s play areas', 'Ages 2\u20135')];
+    expect(suggestionPins("RP-9-23 Children's play areas", ['RP923_0900'], rows)).toEqual(['RP923_0900']);
+    expect(suggestionPins("RP-9-23 Children's play areas > Ages 2-5", ['RP923_0900'], rows)).toEqual(['RP923_0900']);
+    expect(suggestionPins('RP-9-23 Children\u2019s play areas', ['RP923_0900'], rows)).toEqual(['RP923_0900']);
+  });
+
   const lobbies = 'RP-9-23 Transition Spaces > Lobbies';
   it('refuses rows the query does not name', () => {
     expect(suggestionPins('office illuminance', ['RP923_0001'], ROWS)).toEqual([]);
