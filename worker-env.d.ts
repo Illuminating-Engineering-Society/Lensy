@@ -54,6 +54,19 @@ declare global {
     // overrides (src/lib/search-cap.ts). Subscribers and the staff bearer are
     // never metered.
     LENSY_DAILY_SEARCH_CAP?: string;
+    // ── Illuminance extraction guard (2026-12; apply migration 0035 first) ──
+    // Distinct illuminance rows one account may open by name per UTC day, i.e.
+    // through a clicked application suggestion (src/lib/search-pins.ts). Unset
+    // → 300; "off" or "0" disables. Over it, the search runs without the pins.
+    LENSY_DAILY_PIN_CODES?: string;
+    // Staff inbox for the daily heavy-use report (src/lib/search-usage.ts).
+    // Unset → the cron only logs what it finds.
+    LENSY_USAGE_ALERT_EMAIL?: string;
+    // Illuminance rows returned to one non-staff account before it is reported:
+    // in one UTC day (unset → 1500) and in 7 days (unset → 5000). "off" or "0"
+    // disables that check. They report; they never limit a subscriber.
+    LENSY_USAGE_ALERT_ROWS_DAY?: string;
+    LENSY_USAGE_ALERT_ROWS_7D?: string;
     // ── Canonical hostname (client 9/25/26 DO#1) ────────────────────────────
     // "lens.ies.org" once the new custom domain and the IdP allowlist are live:
     // every other production hostname 301s to it (src/workers/api.ts). Unset →

@@ -70,6 +70,8 @@ import { handlePartnerApi } from './partner-api';
 import { handlePartnersAdmin } from './partners-admin';
 import { runDailyPartnerChecks } from '../lib/partner-anomaly';
 import { purgeOldRequests } from '../lib/partner-metering';
+import { runDailyUsageCheck } from '../lib/search-usage';
+import { purgeOldPins } from '../lib/search-pins';
 
 // Where lens.ies.org/feedback sends the reader. The `FEEDBACK_FORM_URL` var
 // overrides it, so moving the form to another platform is a config change.
@@ -439,6 +441,8 @@ export default {
       runHelpIndexRefresh(env).then(r => console.log('help index:', JSON.stringify(r.pages.map(p => [p.page, p.ok, p.entries])))),
       runDailyPartnerChecks(env, Math.floor(Date.now() / 1000), purgeOldRequests)
         .then(r => console.log('partner checks:', JSON.stringify(r))),
+      runDailyUsageCheck(env).then(r => console.log('usage check:', JSON.stringify(r))),
+      purgeOldPins(env),
     ]));
   },
 };
@@ -981,53 +985,80 @@ async function getProject(env: Env, projectId: string): Promise<Response> {
   if (!project) return json({ error: 'Project not found' }, 404);
 
   const rows = await env.DB.prepare(`
-    SELECT pa.*, a.code AS live_code, a.App, a.App_s1, a.App_s2, a.Standard, a.Standard_Full,
-           a.Hor_Lux, a.Hor_Fc, a.Ver_Lux, a.Ver_Fc, a.Indoor_Outdoor
+    SELECT ${PROJECT_ITEM_COLUMNS}
     FROM project_applications pa
     LEFT JOIN applications a ON pa.application_code = a.code
     WHERE pa.project_id = ?
     ORDER BY pa.sort_order, pa.added_at
   `).bind(projectId).all<Record<string, any>>();
 
-  // A saved project item must not change meaning when the corpus is re-ingested.
-  //
-  // Application codes are `<STDID>_<rowIndex>`, so any extractor change that
-  // shifts row numbering re-points a code at a DIFFERENT row — and the ingest
-  // prune deletes codes a new parse no longer produces. Either way the live join
-  // is no longer authoritative for something the user deliberately saved. That is
-  // exactly why `snapshot_data` is written at save time; this is where it is
-  // finally read.
-  //
-  // The snapshot wins for every displayed field; the join is used only to say
-  // whether the row still exists in the current corpus, so the UI can flag an
-  // item worth re-checking against the standard.
-  const applications = (rows.results || []).map(rawRow => {
-    // Saved links open the branded Library host whenever they were filed
-    // (src/lib/library-url.js).
-    const row: Record<string, any> = { ...rawRow, library_url: toLibraryUrlOrNull(rawRow.library_url) };
-    const snapshot = parseSnapshot(row.snapshot_data);
-    if (!snapshot) return { ...row, snapshotMissing: row.live_code == null };
+  // Saved links open the branded Library host whenever they were filed
+  // (src/lib/library-url.js).
+  const items = (rows.results || []).map((r): Record<string, any> =>
+    ({ ...r, library_url: toLibraryUrlOrNull(r.library_url) }));
 
-    const fromSnapshot = {
-      App: snapshot.App, App_s1: snapshot.App_s1, App_s2: snapshot.App_s2,
-      Standard: snapshot.Standard, Standard_Full: snapshot.Standard_Full,
-      Hor_Lux: snapshot.Hor_Lux, Hor_Fc: snapshot.Hor_Fc,
-      Ver_Lux: snapshot.Ver_Lux, Ver_Fc: snapshot.Ver_Fc,
-      Indoor_Outdoor: snapshot.Indoor_Outdoor,
-    };
-    // "Moved" = the code still resolves, but to a different application than the
-    // one saved. "Removed" = the code is gone from the corpus entirely.
-    const removed = row.live_code == null;
-    const moved = !removed && row.Standard != null &&
-      (row.App !== snapshot.App || row.App_s1 !== snapshot.App_s1 || row.Standard !== snapshot.Standard);
+  // projectItemForReader runs LAST: "Cite as" reads Table_Ref from the full
+  // stored snapshot, which the reader is not sent.
+  const enriched = await withStandardFacts(env, await withCiteAs(env, await withSavedPageLabels(env, items)));
+  return json({ project, applications: enriched.map(projectItemForReader) });
+}
 
-    return { ...row, ...fromSnapshot, removedFromCorpus: removed, reindexed: moved };
-  });
+/**
+ * What a saved item is read back with: the reader's own columns, the stored
+ * snapshot (reduced by projectItemForReader before it leaves), and just enough
+ * of the live row to say whether the code still means the same application.
+ *
+ * Named, never `pa.*` or a value column: a collection accepts any row code, so
+ * whatever is read here for one saved row is readable for the whole table.
+ */
+const PROJECT_ITEM_COLUMNS = `
+  pa.id, pa.project_id, pa.application_code, pa.result_type, pa.standard_id,
+  pa.resource_title, pa.page_number, pa.library_url, pa.application_name,
+  pa.reference_text, pa.custom_notes, pa.quantity, pa.room_names,
+  pa.overridden, pa.override_hor_lux, pa.override_ver_lux, pa.override_reason,
+  pa.sort_order, pa.added_at, pa.snapshot_data,
+  a.code AS live_code, a.App AS live_app, a.App_s1 AS live_app_s1, a.Standard AS live_standard`;
 
-  return json({
-    project,
-    applications: await withStandardFacts(env, await withCiteAs(env, await withSavedPageLabels(env, applications))),
-  });
+/**
+ * The only snapshot keys a reader is sent — the ones bookmarks.html names a
+ * legacy item with. An ALLOWLIST: the other sixty-odd columns are the
+ * illuminance values, categories, uniformities and notes the Partner API
+ * meters, and a collection that returned them was a bulk export of the table.
+ */
+const SNAPSHOT_READER_KEYS = ['Standard', 'Standard_Full', 'Sub_Category', 'App', 'App_s1', 'App_s2'] as const;
+
+/**
+ * One saved item as every collection response sends it.
+ *
+ * A saved item must not change meaning when the corpus is re-ingested.
+ * Application codes are `<STDID>_<rowIndex>`, so any extractor change that
+ * shifts row numbering re-points a code at a DIFFERENT row — and the ingest
+ * prune deletes codes a new parse no longer produces. Either way the live join
+ * is not authoritative for something the user deliberately saved, which is why
+ * `snapshot_data` is written at save time: the names shown come from it, and
+ * the join is used only to flag an item worth re-checking against the standard.
+ *
+ * The flags are computed here, from the full snapshot, because the page only
+ * gets the reduced one. `snapshot_data` stays a JSON string (the page parses it).
+ */
+export function projectItemForReader(row: Record<string, any>): Record<string, any> {
+  const { snapshot_data, live_code, live_app, live_app_s1, live_standard, ...item } = row;
+  const snapshot = parseSnapshot(snapshot_data);
+  const removed = live_code == null;
+  if (!snapshot) return { ...item, snapshot_data: null, snapshotMissing: removed };
+
+  // "Moved" = the code still resolves, but to a different application than the
+  // one saved. "Removed" = the code is gone from the corpus entirely.
+  const moved = !removed && live_standard != null &&
+    (live_app !== snapshot.App || live_app_s1 !== snapshot.App_s1 || live_standard !== snapshot.Standard);
+  return {
+    ...item,
+    snapshot_data: JSON.stringify(
+      Object.fromEntries(SNAPSHOT_READER_KEYS.map(key => [key, snapshot[key] ?? null])),
+    ),
+    removedFromCorpus: removed,
+    reindexed: moved,
+  };
 }
 
 /** project_applications.snapshot_data → the 68-column row saved at add time. */
@@ -1041,6 +1072,38 @@ function parseSnapshot(raw: unknown): Record<string, any> | null {
   }
 }
 
+/**
+ * Ceilings on what one account can file. Far above any real use — they bound
+ * the work and storage a script can ask for, not a reader.
+ *
+ * MAX_ITEMS_PER_SAVE stays above the largest search result list: the "All"
+ * checkbox on the search page saves every listed row in one request, and the
+ * whole-document cards are added on top of the 200 results a search returns.
+ */
+const MAX_ITEMS_PER_SAVE = 250;
+const MAX_ITEMS_PER_COLLECTION = 1000;
+const MAX_COLLECTIONS_PER_ACCOUNT = 500;
+
+/** The refusal when an account may not hold another collection, or null. */
+async function collectionLimitReached(env: Env, owner: string): Promise<Response | null> {
+  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM projects WHERE owner_email = ?')
+    .bind(owner).first<{ n: number }>();
+  if ((Number(row?.n) || 0) < MAX_COLLECTIONS_PER_ACCOUNT) return null;
+  // `error` is the sentence the pages print; `code` is for programs.
+  return json({
+    error: `An account can hold ${MAX_COLLECTIONS_PER_ACCOUNT} collections. Delete one you no longer need first.`,
+    code: 'collection_limit_reached',
+  }, 409);
+}
+
+/** The refusal when a collection has no room for the items being added. */
+function collectionFull(): Response {
+  return json({
+    error: `A collection can hold ${MAX_ITEMS_PER_COLLECTION} items. Save these to another collection.`,
+    code: 'collection_full',
+  }, 409);
+}
+
 async function createProject(request: Request, env: Env, owner: string): Promise<Response> {
   const body: any = await request.json();
   const {
@@ -1049,6 +1112,9 @@ async function createProject(request: Request, env: Env, owner: string): Promise
   } = body;
 
   if (!name) return json({ error: 'Project name is required' }, 400);
+
+  const refused = await collectionLimitReached(env, owner);
+  if (refused) return refused;
 
   // user_id is NOT NULL in the 0001 schema but no longer means anything; the
   // owner is owner_email (migration 0021).
@@ -1311,10 +1377,19 @@ async function emailCollection(request: Request, env: Env, projectId: string): P
 async function getSharedCollection(env: Env, token: string): Promise<Response> {
   const shared = await resolveSharedProject(env, token);
   if ('error' in shared) return json({ error: shared.error }, shared.status);
-  const project = shared.project;
-  const items = await withStandardFacts(env, await collectionItems(env, String(project.id)));
-  return json({ collection: project, applications: items, shared: true });
+  const items = await withStandardFacts(env, await collectionItems(env, String(shared.project.id)));
+  const collection = Object.fromEntries(SHARED_COLLECTION_KEYS.map(key => [key, shared.project[key] ?? null]));
+  return json({ collection, applications: items, shared: true });
 }
+
+/**
+ * What a share link tells its visitor about the collection. Named, because the
+ * link opens without an account and the row also holds the owner's email.
+ */
+const SHARED_COLLECTION_KEYS = [
+  'id', 'name', 'location', 'client_name', 'client_company', 'project_type', 'collection_type',
+  'designer_name', 'designer_company', 'notes', 'created_at', 'modified_at',
+] as const;
 
 /** The collection a share token opens, or why it opens nothing. */
 async function resolveSharedProject(
@@ -1368,6 +1443,8 @@ async function claimSharedCollection(
     ));
 
   if (mode === 'new') {
+    const refused = await collectionLimitReached(env, owner);
+    if (refused) return refused;
     const created = await env.DB.prepare(`
       INSERT INTO projects (user_id, owner_email, name, location, client_name, client_company,
                             collection_type, designer_name, designer_company, notes)
@@ -1396,8 +1473,8 @@ async function claimSharedCollection(
     // The same rule a save applies: one row per (collection, item). What the
     // target already holds is kept as it is — notes included — and skipped.
     const existing = await env.DB.prepare(
-      'SELECT application_code, MAX(sort_order) AS last FROM project_applications WHERE project_id = ? GROUP BY application_code'
-    ).bind(targetId).all<{ application_code: string; last: number | null }>();
+      'SELECT application_code, MAX(sort_order) AS last, COUNT(*) AS n FROM project_applications WHERE project_id = ? GROUP BY application_code'
+    ).bind(targetId).all<{ application_code: string; last: number | null; n: number }>();
     const have = new Set((existing.results || []).map(r => r.application_code));
     const last = (existing.results || []).reduce((m, r) => Math.max(m, Number(r.last) || 0), 0);
     const seen = new Set<string>();
@@ -1407,6 +1484,8 @@ async function claimSharedCollection(
       seen.add(code);
       return true;
     });
+    const held = (existing.results || []).reduce((sum, r) => sum + (Number(r.n) || 0), 0);
+    if (fresh.length > 0 && held + fresh.length > MAX_ITEMS_PER_COLLECTION) return collectionFull();
     await runStatementBatches(env, copyInto(targetId, fresh, last + 1));
     return json({
       mode, collection_id: Number(targetId), items: items.length,
@@ -1438,10 +1517,12 @@ async function claimSharedCollection(
  * A collection of ordinary size is therefore copied, merged or replaced
  * atomically; only one past 48 saved searches spans more than one batch.
  */
-async function runStatementBatches(env: Env, statements: D1PreparedStatement[], size = 50): Promise<void> {
+async function runStatementBatches(env: Env, statements: D1PreparedStatement[], size = 50): Promise<D1Result[]> {
+  const results: D1Result[] = [];
   for (let i = 0; i < statements.length; i += size) {
-    await env.DB.batch(statements.slice(i, i + size));
+    results.push(...await env.DB.batch(statements.slice(i, i + size)));
   }
+  return results;
 }
 
 /** The three save options of a shared collection; anything else is refused. */
@@ -1474,54 +1555,88 @@ async function exportCollectionCsv(env: Env, projectId: string): Promise<Respons
 
 // ─── Saved Search items (client DO37) ────────────────────────────────────────
 
+/** One row about to be written to project_applications. */
+interface PendingItem {
+  application_code: string;
+  /** Kept with a copy of its application row when the code is a current one. */
+  wantsSnapshot: boolean;
+  /** Reported as rejected, not saved, when the code is not a current row. */
+  requiresRow: boolean;
+  quantity: number;
+  room_names: string | null;
+  custom_notes: string | null;
+  result_type: string;
+  standard_id: string | null;
+  resource_title: string | null;
+  page_number: number | null;
+  library_url: string | null;
+  application_name: string | null;
+  reference_text: string | null;
+}
+
 /**
- * Save one search result of ANY kind into a collection.
+ * Read one entry of a save request.
  *
- * The reference data is normalized (and the no-contents rule enforced) in
- * src/lib/collections.js: a saved item carries the citation, the page and the
- * Library link, plus the application name for illuminance rows and the entry text
- * for references — nothing else from the card.
+ * A collection holds all four result kinds (client DO37), not just
+ * illuminance-table rows. An entry carrying result_type is a saved search
+ * result: its reference data is normalized (and the no-contents rule enforced)
+ * in src/lib/collections.js — the citation, the page and the Library link, plus
+ * the application name for illuminance rows and the entry text for references,
+ * nothing else from the card. A bare { application_code } is the original form.
  */
-async function saveSearchItem(env: Env, projectId: string, raw: any): Promise<{
-  inserted?: number; skipped?: { reason: string; code: string; id?: unknown }; rejected?: { reason: string; code: string | null };
-}> {
-  const parsed = normalizeSavedItem(raw);
-  if (!parsed.ok) {
-    return { rejected: { reason: parsed.reason, code: raw?.application_code || null } };
-  }
-  const item = parsed.item;
-
-  // One row per (collection, item) — saving the same passage twice is a no-op.
-  const existing = await env.DB.prepare(
-    'SELECT id FROM project_applications WHERE project_id = ? AND application_code = ?'
-  ).bind(projectId, item.application_code).first<{ id: number }>();
-  if (existing) {
-    return { skipped: { reason: 'Already saved to this collection', code: item.application_code, id: existing.id } };
-  }
-
-  // Illuminance-table items keep their 68-column snapshot: it is what makes a
-  // saved row survive a re-ingest that renumbers application codes (see
-  // getProject). The other kinds have no application row to snapshot.
-  let snapshot: string | null = null;
-  if (item.result_type === 'tables' && !item.application_code.startsWith('excerpt:')) {
-    const app = await env.DB.prepare('SELECT * FROM applications WHERE code = ?')
-      .bind(item.application_code).first();
-    if (app) snapshot = JSON.stringify(app);
+function pendingItem(raw: any): { item: PendingItem } | { rejected: Record<string, unknown> } {
+  if (raw?.result_type) {
+    const parsed = normalizeSavedItem(raw);
+    if (!parsed.ok) return { rejected: { reason: parsed.reason, code: raw?.application_code || null } };
+    const { definition_slug: _slug, ...item } = parsed.item;
+    return {
+      item: {
+        ...item,
+        wantsSnapshot: item.result_type === 'tables' && !item.application_code.startsWith('excerpt:'),
+        requiresRow: false,
+        quantity: 1,
+        room_names: null,
+      },
+    };
   }
 
-  const result = await env.DB.prepare(`
-    INSERT INTO project_applications
-      (project_id, application_code, snapshot_data, custom_notes,
-       result_type, standard_id, resource_title, page_number, library_url,
-       application_name, reference_text)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).bind(
-    projectId, item.application_code, snapshot, item.custom_notes,
-    item.result_type, item.standard_id, item.resource_title, item.page_number,
-    item.library_url, item.application_name, item.reference_text,
-  ).run();
+  const code = raw?.application_code == null ? '' : String(raw.application_code);
+  if (!code) return { rejected: { application_code: null, reason: 'Missing application_code' } };
+  return {
+    item: {
+      application_code: code,
+      wantsSnapshot: true,
+      requiresRow: true,
+      quantity: raw.quantity ?? 1,
+      room_names: raw.room_names || null,
+      custom_notes: raw.custom_notes || null,
+      result_type: 'tables',
+      standard_id: null,
+      resource_title: null,
+      page_number: null,
+      library_url: null,
+      application_name: null,
+      reference_text: null,
+    },
+  };
+}
 
-  return { inserted: result.meta.last_row_id as number };
+/**
+ * code → the application row as JSON, for the codes that are CURRENT: an
+ * active row of a standard that is not deprecated, the same rule the name
+ * suggestions use. One statement for the whole save; the codes travel as one
+ * JSON parameter because D1 allows only 100 bound ones.
+ */
+async function currentRowSnapshots(env: Env, codes: string[]): Promise<Map<string, string>> {
+  if (codes.length === 0) return new Map();
+  const rows = await env.DB.prepare(`
+    SELECT a.*
+    FROM applications a
+    LEFT JOIN standards s ON s.id = a.Standard
+    WHERE a.code IN (SELECT value FROM json_each(?))
+      AND a.Active = 1 AND (s.status IS NULL OR s.status <> 'Deprecated')
+  `).bind(JSON.stringify(codes)).all<Record<string, any>>();
+  return new Map((rows.results || []).map(r => [String(r.code), JSON.stringify(r)]));
 }
 
 /**
@@ -1598,9 +1713,20 @@ async function handleProjectApplications(request: Request, env: Env, url: URL, p
 }
 
 async function addApplicationToProject(request: Request, env: Env, projectId: string): Promise<Response> {
-  const body: any = await request.json();
+  let body: any;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'Invalid JSON body' }, 400);
+  }
   // Accepts single object or array for bulk add
-  const items = Array.isArray(body) ? body : [body];
+  const rawItems: any[] = Array.isArray(body) ? body : [body];
+  if (rawItems.length > MAX_ITEMS_PER_SAVE) {
+    return json({
+      error: `At most ${MAX_ITEMS_PER_SAVE} items can be saved at once.`,
+      code: 'too_many_items',
+    }, 400);
+  }
 
   const project = await env.DB.prepare(
     'SELECT id FROM projects WHERE id = ?'
@@ -1610,70 +1736,73 @@ async function addApplicationToProject(request: Request, env: Env, projectId: st
     return json({ error: 'Project not found' }, 404);
   }
 
-  const inserted = [];
-  const skipped = [];
-  const rejected = [];
-  for (const item of items) {
-    // A collection now holds all four result kinds (client DO37), not just
-    // illuminance-table rows. An item carrying result_type takes the saved-search
-    // path; a bare { application_code } keeps the original behaviour so anything
-    // already calling this endpoint is unaffected.
-    if (item?.result_type) {
-      const outcome = await saveSearchItem(env, projectId, item);
-      if (outcome.inserted != null) inserted.push(outcome.inserted);
-      else if (outcome.skipped) skipped.push(outcome.skipped);
-      else rejected.push(outcome.rejected);
-      continue;
-    }
-
-    const { application_code, quantity = 1, room_names, custom_notes } = item;
-    if (!application_code) {
-      rejected.push({ application_code: null, reason: 'Missing application_code' });
-      continue;
-    }
-
-    // Snapshot current application data
-    const app = await env.DB.prepare(
-      'SELECT * FROM applications WHERE code = ?'
-    ).bind(application_code).first();
-
-    if (!app) {
-      rejected.push({ application_code, reason: 'Application not found' });
-      continue;
-    }
-
-    // Prevent duplicate rows for the same project/application pair
-    const existing = await env.DB.prepare(
-      'SELECT id FROM project_applications WHERE project_id = ? AND application_code = ?'
-    ).bind(projectId, application_code).first();
-
-    if (existing) {
-      skipped.push({ application_code, reason: 'Already added to project', id: existing.id });
-      continue;
-    }
-
-    const result = await env.DB.prepare(`
-      INSERT INTO project_applications
-        (project_id, application_code, snapshot_data, quantity, room_names, custom_notes)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).bind(
-      projectId,
-      application_code,
-      app ? JSON.stringify(app) : null,
-      quantity,
-      room_names || null,
-      custom_notes || null
-    ).run();
-
-    inserted.push(result.meta.last_row_id);
+  const rejected: Record<string, unknown>[] = [];
+  const pending: PendingItem[] = [];
+  for (const raw of rawItems) {
+    const read = pendingItem(raw);
+    if ('item' in read) pending.push(read.item);
+    else rejected.push(read.rejected);
   }
 
-  const hasInserts = inserted.length > 0;
+  // Everything the save must know is read up front — what the collection
+  // already holds, and the application rows named — so a save of 200 results
+  // costs two reads and its inserts, not three round-trips per item.
+  const held = pending.length === 0 ? [] : (await env.DB.prepare(
+    'SELECT id, application_code FROM project_applications WHERE project_id = ?'
+  ).bind(projectId).all<{ id: number; application_code: string }>()).results || [];
+  const idByCode = new Map<string, number | null>(held.map(r => [r.application_code, r.id]));
+  const snapshots = await currentRowSnapshots(env, [...new Set(
+    pending.filter(p => p.wantsSnapshot && !idByCode.has(p.application_code)).map(p => p.application_code),
+  )]);
+
+  const fresh: PendingItem[] = [];
+  const duplicates: string[] = [];
+  for (const item of pending) {
+    // One row per (collection, item) — saving the same passage twice is a
+    // no-op, within one request as well as across them.
+    if (idByCode.has(item.application_code)) {
+      duplicates.push(item.application_code);
+      continue;
+    }
+    // A bare code is nothing but a pointer to a row, so it needs a current one.
+    // A saved SEARCH RESULT carries its own citation: a withdrawn row still
+    // leaves a legitimate reference, saved without a snapshot.
+    if (item.requiresRow && !snapshots.has(item.application_code)) {
+      rejected.push({ application_code: item.application_code, reason: 'Application not found' });
+      continue;
+    }
+    idByCode.set(item.application_code, null);
+    fresh.push(item);
+  }
+
+  if (fresh.length > 0 && held.length + fresh.length > MAX_ITEMS_PER_COLLECTION) return collectionFull();
+
+  // Illuminance-table items keep their 68-column snapshot: it is what makes a
+  // saved row survive a re-ingest that renumbers application codes. It is
+  // stored whole and read back reduced (projectItemForReader).
+  const results = await runStatementBatches(env, fresh.map(item => env.DB.prepare(`
+    INSERT INTO project_applications
+      (project_id, application_code, snapshot_data, quantity, room_names, custom_notes,
+       result_type, standard_id, resource_title, page_number, library_url,
+       application_name, reference_text)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    projectId, item.application_code,
+    item.wantsSnapshot ? (snapshots.get(item.application_code) ?? null) : null,
+    item.quantity, item.room_names, item.custom_notes,
+    item.result_type, item.standard_id, item.resource_title, item.page_number,
+    item.library_url, item.application_name, item.reference_text,
+  )));
+  const inserted = results.map(r => r.meta.last_row_id as number);
+  fresh.forEach((item, i) => idByCode.set(item.application_code, inserted[i]));
+
   return json({
     inserted_ids: inserted,
-    skipped,
+    skipped: duplicates.map(code => ({
+      reason: 'Already saved to this collection', code, application_code: code, id: idByCode.get(code),
+    })),
     rejected,
-  }, hasInserts ? 201 : 200);
+  }, inserted.length > 0 ? 201 : 200);
 }
 
 async function updateApplicationInProject(request: Request, env: Env, appId: string, projectId: string): Promise<Response> {
@@ -1694,18 +1823,34 @@ async function updateApplicationInProject(request: Request, env: Env, appId: str
     `UPDATE project_applications SET ${setClauses} WHERE id = ? AND project_id = ?`
   ).bind(...values, appId, projectId).run();
 
-  const updated = await env.DB.prepare(
-    'SELECT * FROM project_applications WHERE id = ? AND project_id = ?'
-  ).bind(appId, projectId).first();
+  // The same reduced item the collection shows — not the stored row, whose
+  // snapshot is a whole illuminance record.
+  const updated = await env.DB.prepare(`
+    SELECT ${PROJECT_ITEM_COLUMNS}
+    FROM project_applications pa
+    LEFT JOIN applications a ON pa.application_code = a.code
+    WHERE pa.id = ? AND pa.project_id = ?
+  `).bind(appId, projectId).first<Record<string, any>>();
   if (!updated) return json({ error: 'Item not found' }, 404);
 
-  return json({ application: updated });
+  return json({
+    application: projectItemForReader({ ...updated, library_url: toLibraryUrlOrNull(updated.library_url) }),
+  });
 }
 
-async function removeApplicationFromProject(env: Env, appId: string, projectId: string): Promise<Response> {
+/**
+ * `ref` is the item's id, or its application_code — which is what the Remove
+ * button on the Bookmarks page sends. No saved code is all digits.
+ */
+async function removeApplicationFromProject(env: Env, ref: string, projectId: string): Promise<Response> {
+  const byId = /^\d+$/.test(ref);
+  let value = ref;
+  if (!byId) {
+    try { value = decodeURIComponent(ref); } catch { /* not encoded: use as sent */ }
+  }
   await env.DB.prepare(
-    'DELETE FROM project_applications WHERE id = ? AND project_id = ?'
-  ).bind(appId, projectId).run();
+    `DELETE FROM project_applications WHERE ${byId ? 'id' : 'application_code'} = ? AND project_id = ?`
+  ).bind(value, projectId).run();
   return json({ deleted: true });
 }
 

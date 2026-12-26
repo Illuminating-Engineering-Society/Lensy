@@ -78,7 +78,8 @@ import {
 } from '../lib/tiers';
 import { resolveSearchGrant } from './session';
 import { dailySearchCap, enforceDailySearchCap } from '../lib/search-cap';
-import { recordSearchUsage } from '../lib/search-usage';
+import { countIlluminanceRows, recordSearchUsage } from '../lib/search-usage';
+import { resolvePins } from '../lib/search-pins';
 import { nextSearchAttempt } from '../lib/search-attempt';
 import { generateResponse } from '../lib/ai-summary';
 import { rerankResults, extractGuideCitations, curateResults, conceptOrderForGuide } from '../lib/curation';
@@ -356,10 +357,10 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
 
   const {
     query,
-    filters = {},
     limit = 10,
     units = 'both',
   } = body;
+  let filters = body.filters ?? {};
   let includeAISummary = body.includeAISummary === true;
   // The reader's AI Guide toggle as sent, before any suppression below — what
   // search analytics reports as "searches with the AI Guide on" (10/27/26 (D)).
@@ -382,6 +383,22 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
   // a metered trial of it, and the daily cap below is what ends the trial.
   const grant = await resolveSearchGrant(request, env);
   const tier = grant.tier;
+
+  // The same limit again, per ACCOUNT: the address alone is escaped by changing
+  // it. After the address check, so a flood is turned away before the session is
+  // read, and fail-open like it. It bounds the pace of one account, not how much
+  // it collects; that is recordReturned and the daily check.
+  if (env.SEARCH_RATE_LIMITER && grant.user?.sub) {
+    try {
+      const { success } = await env.SEARCH_RATE_LIMITER.limit({ key: `acct:${grant.user.sub}` });
+      if (!success) {
+        return jsonResponse({ error: 'Too many searches — please wait a moment and try again.' }, 429);
+      }
+    } catch (err) {
+      console.error('account rate limiter error (fail-open):', errMsg(err));
+    }
+  }
+
   // A member ('lite') and a free account ('guest') search alike (10/16/26).
   const isLite = isNonSubscriberTier(tier);
 
@@ -400,6 +417,22 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
     const usageWrite = recordSearchUsage(env, grant.user, tier, undefined, grant.staff);
     if (ctx?.waitUntil) ctx.waitUntil(usageWrite); else await usageWrite;
   }
+
+  // How much this response hands the account: illuminance rows, rows it opened
+  // by name, and the parts of a comma list beyond the first, each of which ran a
+  // full search of its own. Counts only. Called where results are returned,
+  // cache hits included — a cached row is just as much a row.
+  const recordReturned = (payload: { results?: SearchResult[]; subQueries?: string[] }, pinnedCodes: number) => {
+    if (!grant.user) return;
+    const amounts = {
+      searches: Math.max(0, (payload.subQueries?.length ?? 1) - 1),
+      illuminanceRows: countIlluminanceRows(payload.results),
+      pinnedCodes,
+    };
+    if (!Object.values(amounts).some(n => n > 0)) return;
+    const write = recordSearchUsage(env, grant.user, tier, undefined, grant.staff, amounts);
+    if (ctx?.waitUntil) ctx.waitUntil(write); else return write;
+  };
 
   // What the anonymous search log records beside the query (Dan, 11/19/26):
   //   audience — 'staff' for IES staff and the staff bearer, so analytics can
@@ -452,7 +485,8 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
   }
   const aiCapReached = searchCapStatus?.aiDisabled === true;
 
-  const cleanLimit = Math.min(Math.max(1, Math.floor(limit)), MAX_LIMIT);
+  // A limit that is not a number would compare false everywhere, i.e. be no limit.
+  const cleanLimit = Math.min(Math.max(1, Math.floor(Number(limit)) || 1), MAX_LIMIT);
   // "Sample Search: what's new in RP-8?" — the label pasted along with an example
   // from the feedback document is not part of the question, and it degrades the
   // answer (client DO41). Stripped before ANYTHING reads the query: the cache
@@ -586,6 +620,18 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
     return jsonResponse({ ...productPayload, cached: false });
   }
 
+  // ── Rows picked by name ──────────────────────────────────────────────────────
+  // The codes a clicked suggestion sent, if they are honoured (lib/search-pins.ts).
+  // Decided BEFORE the cache is read: the key holds the filters, so a cached
+  // answer must not hand over rows this account has no allowance for. From here
+  // on `filters` holds the codes that count and no others.
+  const pins = await resolvePins(env, grant, rawQuery, filters);
+  const pinnedCodes = pins.codes;
+  if (filters.application_codes !== undefined) {
+    const { application_codes: _sent, ...rest } = filters;
+    filters = pinnedCodes.length > 0 ? { ...rest, application_codes: pinnedCodes } : rest;
+  }
+
   // ── Response cache ───────────────────────────────────────────────────────────
   // Identical searches skip the entire pipeline (Workers AI embedding,
   // Vectorize query, D1 lookups, and the optional 70B AI summary — the
@@ -601,6 +647,9 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
     includeAISummary,
     // The answer style changes the Guide's text, so it changes the response.
     answerStyle,
+    // A suggestion whose rows were not pinned is still read as one question, so
+    // it can answer differently from the same words typed.
+    ...(pins.picked && pinnedCodes.length === 0 ? { picked: true } : {}),
     // The tier changes what a search RETURNS, so it has to change the key —
     // otherwise a LensyLite answer could be served to a subscriber, or the
     // reverse (client DO53).
@@ -618,6 +667,7 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
     // only the ones that missed the cache.
     const logWrite = logSearch(env, cachedPayload, true, guideRequested, logMeta);
     if (ctx?.waitUntil) ctx.waitUntil(logWrite); else await logWrite;
+    await recordReturned(cachedPayload as { results?: SearchResult[]; subQueries?: string[] }, pins.newCodes);
     // searchCap is PERSONAL state (this reader's daily-window count) attached
     // outside the shared cached payload — a cached answer still spent a search.
     return jsonResponse({
@@ -649,8 +699,9 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
   // question whatever its punctuation: the application's own name routinely
   // carries commas ("Circulation, information, lending desk"), and splitting
   // it would run three unrelated searches (Dan, Teams 11/11/26).
-  const pinnedCodes = pinnedApplicationCodes(filters);
-  const subQueries = pinnedCodes.length > 0 ? [searchQuery] : splitMultiQuery(searchQuery);
+  // That holds when its rows were not pinned, too: over the allowance, a click
+  // must not turn into several searches.
+  const subQueries = pins.picked ? [searchQuery] : limitSubQueries(splitMultiQuery(searchQuery));
   const isMultiQuery = subQueries.length > 1;
 
   // ── Content types (filter overhaul) ──────────────────────────────────────────
@@ -675,7 +726,7 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
   // designation plus a table's labels, so it always "names a standard", and a
   // label that happened to read like comparison phrasing would turn a row
   // lookup into a version comparison.
-  const isVersionComparison = !isLite && pinnedCodes.length === 0
+  const isVersionComparison = !isLite && !pins.picked
     && hasComparisonIntent(searchQuery, contentTypes);
   // "What is luminance?" / "difference between luminance and illuminance":
   // curation and the Guide weight the terminology / measurement / vision-science
@@ -690,7 +741,7 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
   // curfew)"). Inferring a zone filter from it would test the Lighting_Zone
   // column, which is empty wherever the table prints the zone as a hierarchy
   // level — and filter out the very rows the reader picked.
-  if (pinnedCodes.length > 0) delete inferred.lighting_zone;
+  if (pins.picked) delete inferred.lighting_zone;
   const mergedFilters = { ...inferred, ...filters };
 
   // ── Whole-document lookup, started early (client DO047 + DO075) ─────────────
@@ -1467,6 +1518,7 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
     await cacheWrite;
     await logWrite;
   }
+  await recordReturned(payload, pins.newCodes);
 
   // searchCap rides OUTSIDE `payload` on purpose: the cache stores `payload`,
   // and this reader's daily-window count must never be served to another reader.
@@ -4284,25 +4336,46 @@ async function probeReferenceChunks(env: Env, queryVector: number[], filters: Se
 
 // ─── Multi-Search ─────────────────────────────────────────────────────────────
 
-async function runMultiSearch(subQueries: string[], filters: SearchFilters, limitPerQuery: number, env: Env, contentTypes: Set<ContentType>): Promise<SearchOutput> {
+/**
+ * How many searches one comma list may start. Each is a full retrieval (an
+ * embedding, several Vectorize queries, D1), and a 500-character query holds
+ * well over a hundred two-letter terms: uncapped, one metered search returned
+ * 800 illuminance rows. Eight spaces is a long list for a person.
+ */
+export const MAX_SUB_QUERIES = 8;
+
+/** The first MAX_SUB_QUERIES different parts; "Office, office" is one. */
+export function limitSubQueries(parts: string[], max = MAX_SUB_QUERIES): string[] {
+  const seen = new Set<string>();
+  return parts.filter(p => !seen.has(p.toLowerCase()) && !!seen.add(p.toLowerCase())).slice(0, max);
+}
+
+/**
+ * One list of at most `limit` out of the sub-queries' lists. When they do not
+ * all fit, each part keeps its best results in turn, so a small limit does not
+ * answer only the first space named. The order stays part by part, as printed.
+ */
+export function mergeSubQueryResults<T extends { application: { code: string } }>(lists: T[][], limit: number): T[] {
+  const seen = new Set<string>();
+  const unique = lists.map(list => list.filter(r => !seen.has(r.application.code) && !!seen.add(r.application.code)));
+  const kept = new Set<T>();
+  const deepest = Math.max(0, ...unique.map(list => list.length));
+  for (let rank = 0; rank < deepest && kept.size < limit; rank++) {
+    for (const list of unique) {
+      if (rank < list.length && kept.size < limit) kept.add(list[rank]!);
+    }
+  }
+  return unique.flat().filter(r => kept.has(r));
+}
+
+async function runMultiSearch(subQueries: string[], filters: SearchFilters, limit: number, env: Env, contentTypes: Set<ContentType>): Promise<SearchOutput> {
   // Run all sub-queries in parallel; limit per sub-query = max 5 to keep total reasonable
-  const perQueryLimit = Math.min(5, limitPerQuery);
+  const perQueryLimit = Math.min(5, limit);
   const searches = await Promise.all(
     subQueries.map(q => runSingleSearch(q, filters, perQueryLimit, env, contentTypes))
   );
 
-  const seen = new Set();
-  const merged = [];
-
-  for (const search of searches) {
-    for (const result of search.results) {
-      if (!seen.has(result.application.code)) {
-        seen.add(result.application.code);
-        merged.push(result);
-      }
-    }
-  }
-
+  const merged = mergeSubQueryResults(searches.map(s => s.results), limit);
   const expandedQuery = searches.map(s => s.expandedQuery).join(' | ');
   return { results: clusterSiblings(merged), expandedQuery };
 }

@@ -223,6 +223,66 @@ describe('GET /api/standards/:id — catalogue fields only for a member', () => 
 });
 
 describe('POST /api/search — the debug flag is staff only', () => {
+  // Through the router: `debugAllowed` alone would stay green if handleSearch
+  // went back to reading body.debug. The cache holds an answer to every search,
+  // so whoever is served it was not allowed past the cache.
+  const CACHED = { query: 'x', results: [], marker: 'from-the-cache' };
+  async function debugSearch(headers, { invites } = {}) {
+    const env = makeEnv({ invites });
+    let embeds = 0;
+    Object.assign(env, {
+      SESSIONS: {
+        get: async key => (String(key).startsWith('cache:search:') ? CACHED : null),
+        put: async () => {}, delete: async () => {},
+      },
+      AI: { run: async (_m, input) => { if (input?.text) { embeds++; return { data: [new Array(8).fill(0.1)] }; } return { response: '' }; } },
+      VECTORIZE: { query: async () => ({ matches: [] }), getByIds: async () => [] },
+      VECTORIZE_DEPRECATED: { query: async () => ({ matches: [] }), getByIds: async () => [] },
+    });
+    const res = await worker.fetch(new Request('https://lens.ies.org/api/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ query: "what's new in RP-9-23?", debug: true }),
+    }), env, { waitUntil() {} });
+    return { status: res.status, body: await res.json(), embeds: () => embeds };
+  }
+
+  it('serves a member the cached answer, with no diagnostics and no fresh AI run', async () => {
+    const members = {
+      subscriber: await subscriber(),
+      lite: await cookieFor(),
+      guest: await cookieFor({ isMember: false, memberTier: null, roles: [] }),
+    };
+    for (const [who, Cookie] of Object.entries(members)) {
+      const res = await debugSearch({ Cookie }, who === 'guest'
+        ? { invites: { 'dana@firm.com': { email: 'dana@firm.com', role: 'guest', status: 'active' } } } : {});
+      expect(res.status, who).toBe(200);
+      expect(res.body, who).toMatchObject({ cached: true, marker: 'from-the-cache' });
+      expect(res.body, who).not.toHaveProperty('_depDbg');
+      expect(res.embeds(), who).toBe(0);
+    }
+  });
+
+  it('runs the live pipeline, with diagnostics, for every kind of staff', async () => {
+    const staff = {
+      bearer: { Authorization: `Bearer ${BEARER}` },
+      administrator: { Cookie: await administrator() },
+      // With a subscription: the diagnostics come from a version comparison,
+      // which the staff role alone does not unlock.
+      'ies-staff role': {
+        Cookie: await cookieFor({ email: 'staff@ies.org', roles: ['ies-staff'], memberTier: 'Lighting Library Subscriber' }),
+      },
+    };
+    for (const [who, headers] of Object.entries(staff)) {
+      const res = await debugSearch(headers);
+      expect(res.status, who).toBe(200);
+      expect(res.body.cached, who).toBe(false);
+      expect(res.body, who).not.toHaveProperty('marker');
+      expect(res.body._depDbg, who).toBeTruthy();
+      expect(res.embeds(), who).toBeGreaterThan(0);
+    }
+  });
+
   it('is honoured for staff and ignored for everyone else', () => {
     expect(debugAllowed({ debug: true }, { staff: true })).toBe(true);
     expect(debugAllowed({ debug: true }, { staff: false })).toBe(false);
